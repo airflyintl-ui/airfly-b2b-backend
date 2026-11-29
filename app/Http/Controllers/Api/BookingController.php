@@ -9,12 +9,12 @@ use App\Models\Flight;
 use App\Models\WalletTransaction;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
 
 class BookingController extends Controller
 {
     /**
-     * Booking List
-     * Logged-in agent can see only own bookings.
+     * Agent Booking List
      */
     public function index(Request $request)
     {
@@ -23,11 +23,11 @@ class BookingController extends Controller
         if (!$agent) {
             return response()->json([
                 'success' => false,
-                'message' => 'Unauthenticated'
+                'message' => 'Unauthenticated',
             ], 401);
         }
 
-        $bookings = Booking::with(['flight'])
+        $bookings = Booking::with('flight')
             ->where('agent_id', $agent->id)
             ->latest()
             ->get();
@@ -39,9 +39,9 @@ class BookingController extends Controller
         ]);
     }
 
-
     /**
-     * Create Booking
+     * Agent submits a booking request.
+     * No wallet deduction, seat deduction, PNR or ticket here.
      */
     public function store(Request $request)
     {
@@ -50,95 +50,67 @@ class BookingController extends Controller
         if (!$agent) {
             return response()->json([
                 'success' => false,
-                'message' => 'Unauthenticated'
+                'message' => 'Unauthenticated',
             ], 401);
         }
 
         $validated = $request->validate([
-            'flight_id'       => 'required|exists:flights,id',
-            'passenger_name'  => 'required|string|max:255',
-            'passport'        => 'required|string|max:100',
-            'nationality'     => 'nullable|string|max:100',
-            'date_of_birth'   => 'nullable|date',
-            'gender'          => 'nullable|in:Male,Female,Other',
-            'phone'            => 'nullable|string|max:30',
-            'email'            => 'nullable|email|max:255',
-            'journey_type'    => 'nullable|in:One Way,Round Trip',
-            'travel_class'    => 'required|in:Economy,Business',
-            'adults'          => 'required|integer|min:1',
-            'children'        => 'nullable|integer|min:0',
-            'infants'         => 'nullable|integer|min:0',
-            'remarks'         => 'nullable|string',
+            'flight_id' => 'required|integer|exists:flights,id',
+            'passenger_name' => 'required|string|max:255',
+            'passport' => 'required|string|max:100',
+            'nationality' => 'nullable|string|max:100',
+            'date_of_birth' => 'nullable|date',
+            'gender' => 'nullable|in:Male,Female,Other',
+            'phone' => 'nullable|string|max:30',
+            'email' => 'nullable|email|max:255',
+            'journey_type' => 'nullable|in:One Way,Round Trip',
+            'travel_class' => 'required|in:Economy,Business',
+            'adults' => 'required|integer|min:1',
+            'children' => 'nullable|integer|min:0',
+            'infants' => 'nullable|integer|min:0',
+            'remarks' => 'nullable|string',
         ]);
 
         $booking = DB::transaction(function () use ($validated, $agent) {
 
-            /*
-             * Lock agent row
-             * Prevents two simultaneous bookings
-             * from spending the same wallet balance.
-             */
-            $agent = $agent->newQuery()
-                ->where('id', $agent->id)
-                ->lockForUpdate()
-                ->firstOrFail();
-
-            /*
-             * Lock flight row
-             * Prevents overselling seats.
-             */
             $flight = Flight::where('id', $validated['flight_id'])
                 ->lockForUpdate()
                 ->firstOrFail();
 
-            $adults = $validated['adults'];
-
-            /*
-             * Seat Check
-             */
-            if ($flight->available_seats < $adults) {
-                abort(response()->json([
-                    'success' => false,
-                    'message' => 'Not enough seats available.'
-                ], 422));
+            // Only active Admin-uploaded manual flights are accepted.
+            if (!$flight->status) {
+                throw ValidationException::withMessages([
+                    'flight_id' => [
+                        'This flight is not active and cannot be booked.',
+                    ],
+                ]);
             }
 
-            /*
-             * Fare Calculation
-             */
             $fare = $validated['travel_class'] === 'Business'
-                ? $flight->business_fare
-                : $flight->economy_fare;
+                ? (float) $flight->business_fare
+                : (float) $flight->economy_fare;
 
-            $total = (float) $fare * $adults;
-
-            /*
-             * Wallet Check
-             */
-            if ((float) $agent->wallet < $total) {
-                abort(response()->json([
-                    'success' => false,
-                    'message' => 'Insufficient Wallet Balance',
-                    'wallet_balance' => $agent->wallet,
-                    'required_amount' => number_format($total, 2, '.', ''),
-                ], 422));
+            if ($fare <= 0) {
+                throw ValidationException::withMessages([
+                    'travel_class' => [
+                        'The selected travel class is not available.',
+                    ],
+                ]);
             }
 
-            /*
-             * Generate unique PNR
-             */
-            do {
-                $pnr = strtoupper(Str::random(6));
-            } while (Booking::where('pnr', $pnr)->exists());
+            $adults = (int) $validated['adults'];
+            $children = (int) ($validated['children'] ?? 0);
+            $infants = (int) ($validated['infants'] ?? 0);
 
-            /*
-             * Create Booking
-             */
-            $booking = Booking::create([
+            // Keep the existing fare calculation: fare per adult.
+            $total = $fare * $adults;
+
+            // No wallet deduction or seat deduction at request time.
+            return Booking::create([
                 'agent_id' => $agent->id,
                 'flight_id' => $flight->id,
 
-                'pnr' => $pnr,
+                'pnr' => null,
 
                 'passenger_name' => $validated['passenger_name'],
                 'passport' => $validated['passport'],
@@ -153,60 +125,33 @@ class BookingController extends Controller
                 'travel_class' => $validated['travel_class'],
 
                 'adults' => $adults,
-                'children' => $validated['children'] ?? 0,
-                'infants' => $validated['infants'] ?? 0,
+                'children' => $children,
+                'infants' => $infants,
 
                 'total_amount' => $total,
 
-                'ticket_number' => '997-' . random_int(
-                    1000000000,
-                    9999999999
-                ),
+                'ticket_number' => null,
 
-                'payment_status' => 'Paid',
-                'booking_status' => 'Confirmed',
+                'payment_status' => 'Pending',
+                'booking_status' => 'Pending',
 
                 'remarks' => $validated['remarks'] ?? null,
             ]);
-
-            /*
-             * Deduct Seats
-             */
-            $flight->available_seats -= $adults;
-            $flight->save();
-
-            /*
-             * Deduct Wallet
-             */
-            $agent->wallet = (float) $agent->wallet - $total;
-            $agent->save();
-
-            /*
-             * Wallet Transaction
-             */
-            WalletTransaction::create([
-                'agent_id' => $agent->id,
-                'type' => 'Debit',
-                'amount' => $total,
-                'balance_after' => $agent->wallet,
-                'reference' => 'BOOK-' . $booking->id,
-                'remarks' => 'Flight Booking - PNR ' . $pnr,
-            ]);
-
-            return $booking;
         });
 
         return response()->json([
             'success' => true,
-            'message' => 'Booking Created Successfully',
-            'wallet_balance' => $agent->fresh()->wallet,
-            'booking' => $booking->load(['flight']),
+            'message' => 'Booking request submitted. Waiting for Admin approval.',
+            'booking' => $booking->load('flight'),
+            'booking_status' => 'Pending',
+            'payment_status' => 'Pending',
+            'wallet_deducted' => false,
+            'seats_deducted' => false,
         ], 201);
     }
 
-
     /**
-     * Show Booking
+     * Show Agent's own booking.
      */
     public function show(Request $request, $id)
     {
@@ -215,11 +160,11 @@ class BookingController extends Controller
         if (!$agent) {
             return response()->json([
                 'success' => false,
-                'message' => 'Unauthenticated'
+                'message' => 'Unauthenticated',
             ], 401);
         }
 
-        $booking = Booking::with(['flight'])
+        $booking = Booking::with('flight')
             ->where('agent_id', $agent->id)
             ->findOrFail($id);
 
@@ -229,9 +174,10 @@ class BookingController extends Controller
         ]);
     }
 
-
     /**
-     * Cancel Booking
+     * Agent cancellation.
+     * Pending request: cancel only.
+     * Confirmed booking: refund and return seats.
      */
     public function cancel(Request $request, $id)
     {
@@ -240,83 +186,83 @@ class BookingController extends Controller
         if (!$agent) {
             return response()->json([
                 'success' => false,
-                'message' => 'Unauthenticated'
+                'message' => 'Unauthenticated',
             ], 401);
         }
 
         $result = DB::transaction(function () use ($agent, $id) {
-
-            $agent = $agent->newQuery()
-                ->where('id', $agent->id)
-                ->lockForUpdate()
-                ->firstOrFail();
 
             $booking = Booking::where('agent_id', $agent->id)
                 ->where('id', $id)
                 ->lockForUpdate()
                 ->firstOrFail();
 
-            if ($booking->booking_status === 'Cancelled') {
-                abort(response()->json([
-                    'success' => false,
-                    'message' => 'Booking already cancelled.'
-                ], 422));
+            if (in_array($booking->booking_status, ['Cancelled', 'Rejected'])) {
+                throw ValidationException::withMessages([
+                    'booking' => ['This booking is already closed.'],
+                ]);
             }
 
-            /*
-             * Refund Wallet
-             */
-            $agent->wallet = (float) $agent->wallet
-                + (float) $booking->total_amount;
+            // Pending request has no wallet or seat deduction.
+            if ($booking->booking_status === 'Pending') {
+                $booking->booking_status = 'Cancelled';
+                $booking->save();
 
-            $agent->save();
+                return [
+                    'booking' => $booking,
+                    'wallet_balance' => (float) $agent->fresh()->wallet,
+                    'message' => 'Pending booking request cancelled.',
+                ];
+            }
 
-            /*
-             * Refund Transaction
-             */
-            WalletTransaction::create([
-                'agent_id' => $agent->id,
-                'type' => 'Credit',
-                'amount' => $booking->total_amount,
-                'balance_after' => $agent->wallet,
-                'reference' => 'REFUND-' . $booking->id,
-                'remarks' => 'Booking Cancel Refund - PNR ' . $booking->pnr,
-            ]);
+            $lockedAgent = $agent->newQuery()
+                ->where('id', $agent->id)
+                ->lockForUpdate()
+                ->firstOrFail();
 
-            /*
-             * Return Seats
-             */
             $flight = Flight::where('id', $booking->flight_id)
                 ->lockForUpdate()
                 ->firstOrFail();
 
+            // Refund confirmed booking.
+            $lockedAgent->wallet =
+                (float) $lockedAgent->wallet + (float) $booking->total_amount;
+
+            $lockedAgent->save();
+
+            WalletTransaction::create([
+                'agent_id' => $lockedAgent->id,
+                'type' => 'Credit',
+                'amount' => $booking->total_amount,
+                'balance_after' => $lockedAgent->wallet,
+                'reference' => 'REFUND-' . $booking->id,
+                'remarks' => 'Booking Cancel Refund - PNR ' . $booking->pnr,
+            ]);
+
             $flight->available_seats += $booking->adults;
             $flight->save();
 
-            /*
-             * Update Booking
-             */
             $booking->booking_status = 'Cancelled';
             $booking->payment_status = 'Refunded';
             $booking->save();
 
             return [
                 'booking' => $booking,
-                'wallet_balance' => $agent->wallet,
+                'wallet_balance' => (float) $lockedAgent->wallet,
+                'message' => 'Confirmed booking cancelled and wallet refunded.',
             ];
         });
 
         return response()->json([
             'success' => true,
-            'message' => 'Booking Cancelled Successfully',
+            'message' => $result['message'],
             'wallet_balance' => $result['wallet_balance'],
-            'booking' => $result['booking'],
+            'booking' => $result['booking']->load('flight'),
         ]);
     }
 
-
     /**
-     * Invoice
+     * Agent invoice.
      */
     public function invoice(Request $request, $id)
     {
@@ -325,11 +271,11 @@ class BookingController extends Controller
         if (!$agent) {
             return response()->json([
                 'success' => false,
-                'message' => 'Unauthenticated'
+                'message' => 'Unauthenticated',
             ], 401);
         }
 
-        $booking = Booking::with(['flight'])
+        $booking = Booking::with('flight')
             ->where('agent_id', $agent->id)
             ->findOrFail($id);
 
