@@ -51,6 +51,7 @@ class AdminBookingController extends Controller
 
     /**
      * Admin approves a Pending booking.
+     *
      * Wallet deduction, seat deduction, PNR and ticket
      * generation happen only after approval.
      */
@@ -58,6 +59,7 @@ class AdminBookingController extends Controller
     {
         $booking = DB::transaction(function () use ($id) {
 
+            // Lock booking to prevent duplicate approval.
             $booking = Booking::where('id', $id)
                 ->lockForUpdate()
                 ->firstOrFail();
@@ -70,14 +72,17 @@ class AdminBookingController extends Controller
                 ]);
             }
 
+            // Lock Agent wallet.
             $agent = $booking->agent()
                 ->lockForUpdate()
                 ->firstOrFail();
 
+            // Lock Flight inventory.
             $flight = Flight::where('id', $booking->flight_id)
                 ->lockForUpdate()
                 ->firstOrFail();
 
+            // Check flight status.
             if (!$flight->status) {
                 throw ValidationException::withMessages([
                     'flight' => [
@@ -86,20 +91,27 @@ class AdminBookingController extends Controller
                 ]);
             }
 
-            $adults = max(0, (int) $booking->adults);
-            $children = max(0, (int) $booking->children);
-            $infants = max(0, (int) $booking->infants);
+            // Validate passenger counts.
+            $adults = (int) $booking->adults;
+            $children = (int) $booking->children;
+            $infants = (int) $booking->infants;
 
-            if ($adults < 1 || $infants > $adults) {
+            if (
+                $adults < 1 ||
+                $children < 0 ||
+                $infants < 0 ||
+                $infants > $adults ||
+                ($adults + $children + $infants) > 9
+            ) {
                 throw ValidationException::withMessages([
                     'passengers' => [
-                        'Invalid passenger count.',
+                        'Invalid passenger count. Maximum 9 passengers are allowed.',
                     ],
                 ]);
             }
 
             // Adults and children require seats.
-            // Infants are not included in seat count.
+            // Infants do not require separate seats.
             $seatsRequired = $adults + $children;
 
             if ((int) $flight->available_seats < $seatsRequired) {
@@ -110,6 +122,7 @@ class AdminBookingController extends Controller
                 ]);
             }
 
+            // Check current fare.
             $travelClass = strtolower(trim(
                 (string) $booking->travel_class
             ));
@@ -136,10 +149,15 @@ class AdminBookingController extends Controller
 
             // Adult and child fare are equal because
             // the current Flight table has no separate child fare.
-            // Infant fare is not charged here.
+            // Infant fare is not charged.
             $chargeablePassengers = $adults + $children;
-            $total = round($fare * $chargeablePassengers, 2);
 
+            $total = round(
+                $fare * $chargeablePassengers,
+                2
+            );
+
+            // Check Agent wallet balance.
             if ((float) $agent->wallet < $total) {
                 throw ValidationException::withMessages([
                     'wallet' => [
@@ -170,11 +188,13 @@ class AdminBookingController extends Controller
                 (float) $agent->wallet - $total,
                 2
             );
+
             $agent->save();
 
             // Deduct seats.
             $flight->available_seats =
                 (int) $flight->available_seats - $seatsRequired;
+
             $flight->save();
 
             // Confirm booking.
@@ -183,6 +203,7 @@ class AdminBookingController extends Controller
             $booking->total_amount = $total;
             $booking->payment_status = 'Paid';
             $booking->booking_status = 'Confirmed';
+
             $booking->save();
 
             // Record wallet transaction.
@@ -230,7 +251,11 @@ class AdminBookingController extends Controller
             }
 
             $booking->booking_status = 'Rejected';
-            $booking->remarks = $validated['remarks'] ?? null;
+
+            if (array_key_exists('remarks', $validated)) {
+                $booking->remarks = $validated['remarks'];
+            }
+
             $booking->save();
 
             return $booking->load(['agent', 'flight']);
