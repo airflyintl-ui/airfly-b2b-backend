@@ -20,10 +20,22 @@ class AdminDashboardController extends Controller
         // Total bookings
         $totalBookings = Booking::count();
 
+        // Pending bookings awaiting admin approval
+        $pendingBookings = Booking::where(
+            'booking_status',
+            'Pending'
+        )->count();
+
         // Confirmed bookings
         $confirmedBookings = Booking::where(
             'booking_status',
             'Confirmed'
+        )->count();
+
+        // Rejected bookings
+        $rejectedBookings = Booking::where(
+            'booking_status',
+            'Rejected'
         )->count();
 
         // Cancelled bookings
@@ -39,7 +51,8 @@ class AdminDashboardController extends Controller
         )->count();
 
         // Latest 5 bookings
-        $recentBookings = Booking::latest()
+        $recentBookings = Booking::with(['agent', 'flight'])
+            ->latest()
             ->take(5)
             ->get();
 
@@ -52,7 +65,11 @@ class AdminDashboardController extends Controller
 
             'total_bookings' => $totalBookings,
 
+            'pending_bookings' => $pendingBookings,
+
             'confirmed_bookings' => $confirmedBookings,
+
+            'rejected_bookings' => $rejectedBookings,
 
             'cancelled_bookings' => $cancelledBookings,
 
