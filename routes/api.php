@@ -22,7 +22,7 @@ use App\Http\Controllers\Api\AdminVisaInformationController;
 use App\Http\Controllers\Api\AgentVisaRequestController;
 use App\Http\Controllers\Api\AdminVisaRequestController;
 use App\Http\Controllers\Api\ContactController;
-
+use App\Http\Controllers\Api\AdminBookingController;
 // API TEST
 Route::get('/', function () {
     return response()->json([
@@ -116,7 +116,26 @@ Route::middleware(['auth:admin', 'admin.only'])->group(function () {
 
     // ADMIN DASHBOARD
     Route::get('/admin/dashboard', [AdminDashboardController::class, 'index']);
+    // ADMIN BOOKING APPROVAL MANAGEMENT
+    Route::get('/admin/bookings', [
+        AdminBookingController::class,
+        'index'
+    ]);
 
+    Route::get('/admin/bookings/{id}', [
+        AdminBookingController::class,
+        'show'
+    ]);
+
+    Route::post('/admin/bookings/{id}/approve', [
+        AdminBookingController::class,
+        'approve'
+    ]);
+
+    Route::post('/admin/bookings/{id}/reject', [
+        AdminBookingController::class,
+        'reject'
+    ]);
     // ADMIN GROUP FARE REQUEST MANAGEMENT
     Route::get('/admin/group-fare-requests', [AdminGroupFareRequestController::class, 'index']);
     Route::get('/admin/group-fare-requests/{id}', [AdminGroupFareRequestController::class, 'show']);
