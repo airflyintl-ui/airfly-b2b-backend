@@ -3,12 +3,11 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
-use Illuminate\Http\Request;
 use App\Models\Booking;
 use App\Models\Flight;
 use App\Models\WalletTransaction;
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 
 class BookingController extends Controller
@@ -65,23 +64,49 @@ class BookingController extends Controller
             'email' => 'nullable|email|max:255',
             'journey_type' => 'nullable|in:One Way,Round Trip',
             'travel_class' => 'required|in:Economy,Business',
-            'adults' => 'required|integer|min:1',
-            'children' => 'nullable|integer|min:0',
-            'infants' => 'nullable|integer|min:0',
-            'remarks' => 'nullable|string',
+            'adults' => 'required|integer|min:1|max:9',
+            'children' => 'nullable|integer|min:0|max:8',
+            'infants' => 'nullable|integer|min:0|max:9',
+            'remarks' => 'nullable|string|max:2000',
         ]);
 
-        $booking = DB::transaction(function () use ($validated, $agent) {
+        $adults = (int) $validated['adults'];
+        $children = (int) ($validated['children'] ?? 0);
+        $infants = (int) ($validated['infants'] ?? 0);
 
+        if ($infants > $adults) {
+            throw ValidationException::withMessages([
+                'infants' => [
+                    'Infants cannot be more than adults.',
+                ],
+            ]);
+        }
+
+        if (($adults + $children + $infants) > 9) {
+            throw ValidationException::withMessages([
+                'passengers' => [
+                    'Maximum 9 passengers are allowed per booking.',
+                ],
+            ]);
+        }
+
+        $booking = DB::transaction(function () use (
+            $validated,
+            $agent,
+            $adults,
+            $children,
+            $infants
+        ) {
+            // Only existing local Admin-managed flights are accepted.
+            // Sandbox search offers are not inserted into this table.
             $flight = Flight::where('id', $validated['flight_id'])
                 ->lockForUpdate()
                 ->firstOrFail();
 
-            // Only active Admin-uploaded manual flights are accepted.
             if (!$flight->status) {
                 throw ValidationException::withMessages([
                     'flight_id' => [
-                        'This flight is not active and cannot be booked.',
+                        'This flight is inactive and cannot be booked.',
                     ],
                 ]);
             }
@@ -98,14 +123,15 @@ class BookingController extends Controller
                 ]);
             }
 
-            $adults = (int) $validated['adults'];
-            $children = (int) ($validated['children'] ?? 0);
-            $infants = (int) ($validated['infants'] ?? 0);
+            // Adult and child fare are equal because
+            // the current Flight table has no separate child fare.
+            // Infant fare is not charged here.
+            $chargeablePassengers = $adults + $children;
+            $total = round($fare * $chargeablePassengers, 2);
 
-            // Keep the existing fare calculation: fare per adult.
-            $total = $fare * $adults;
-
-            // No wallet deduction or seat deduction at request time.
+            // Create Pending request only.
+            // No wallet deduction, seat deduction,
+            // PNR generation or ticket generation.
             return Booking::create([
                 'agent_id' => $agent->id,
                 'flight_id' => $flight->id,
@@ -197,13 +223,18 @@ class BookingController extends Controller
                 ->lockForUpdate()
                 ->firstOrFail();
 
-            if (in_array($booking->booking_status, ['Cancelled', 'Rejected'])) {
+            if (in_array(
+                $booking->booking_status,
+                ['Cancelled', 'Rejected']
+            )) {
                 throw ValidationException::withMessages([
-                    'booking' => ['This booking is already closed.'],
+                    'booking' => [
+                        'This booking is already closed.',
+                    ],
                 ]);
             }
 
-            // Pending request has no wallet or seat deduction.
+            // Pending request: no refund or seat changes.
             if ($booking->booking_status === 'Pending') {
                 $booking->booking_status = 'Cancelled';
                 $booking->save();
@@ -213,6 +244,14 @@ class BookingController extends Controller
                     'wallet_balance' => (float) $agent->fresh()->wallet,
                     'message' => 'Pending booking request cancelled.',
                 ];
+            }
+
+            if ($booking->booking_status !== 'Confirmed') {
+                throw ValidationException::withMessages([
+                    'booking' => [
+                        'This booking cannot be cancelled.',
+                    ],
+                ]);
             }
 
             $lockedAgent = $agent->newQuery()
@@ -225,8 +264,11 @@ class BookingController extends Controller
                 ->firstOrFail();
 
             // Refund confirmed booking.
-            $lockedAgent->wallet =
-                (float) $lockedAgent->wallet + (float) $booking->total_amount;
+            $lockedAgent->wallet = round(
+                (float) $lockedAgent->wallet
+                    + (float) $booking->total_amount,
+                2
+            );
 
             $lockedAgent->save();
 
@@ -239,7 +281,14 @@ class BookingController extends Controller
                 'remarks' => 'Booking Cancel Refund - PNR ' . $booking->pnr,
             ]);
 
-            $flight->available_seats += $booking->adults;
+            // Return seats for adults and children.
+            // Infants are not counted as separate seats.
+            $seatsToReturn =
+                (int) $booking->adults + (int) $booking->children;
+
+            $flight->available_seats =
+                (int) $flight->available_seats + $seatsToReturn;
+
             $flight->save();
 
             $booking->booking_status = 'Cancelled';
