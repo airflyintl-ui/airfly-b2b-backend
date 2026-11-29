@@ -19,13 +19,13 @@ class AdminBookingController extends Controller
      */
     public function index(Request $request)
     {
+        $request->validate([
+            'status' => 'nullable|in:Pending,Confirmed,Rejected,Cancelled',
+        ]);
+
         $query = Booking::with(['agent', 'flight'])->latest();
 
         if ($request->filled('status')) {
-            $request->validate([
-                'status' => 'in:Pending,Confirmed,Rejected,Cancelled',
-            ]);
-
             $query->where('booking_status', $request->status);
         }
 
@@ -51,7 +51,8 @@ class AdminBookingController extends Controller
 
     /**
      * Admin approves a Pending booking.
-     * Wallet and seats are deducted only here.
+     * Wallet deduction, seat deduction, PNR and ticket
+     * generation happen only after approval.
      */
     public function approve($id)
     {
@@ -85,9 +86,23 @@ class AdminBookingController extends Controller
                 ]);
             }
 
-            $seatsRequired = (int) $booking->adults;
+            $adults = max(0, (int) $booking->adults);
+            $children = max(0, (int) $booking->children);
+            $infants = max(0, (int) $booking->infants);
 
-            if ($flight->available_seats < $seatsRequired) {
+            if ($adults < 1 || $infants > $adults) {
+                throw ValidationException::withMessages([
+                    'passengers' => [
+                        'Invalid passenger count.',
+                    ],
+                ]);
+            }
+
+            // Adults and children require seats.
+            // Infants are not included in seat count.
+            $seatsRequired = $adults + $children;
+
+            if ((int) $flight->available_seats < $seatsRequired) {
                 throw ValidationException::withMessages([
                     'seats' => [
                         'Not enough seats available to approve this booking.',
@@ -95,9 +110,21 @@ class AdminBookingController extends Controller
                 ]);
             }
 
-            $fare = $booking->travel_class === 'Business'
-                ? (float) $flight->business_fare
-                : (float) $flight->economy_fare;
+            $travelClass = strtolower(trim(
+                (string) $booking->travel_class
+            ));
+
+            if ($travelClass === 'business') {
+                $fare = (float) $flight->business_fare;
+            } elseif ($travelClass === 'economy') {
+                $fare = (float) $flight->economy_fare;
+            } else {
+                throw ValidationException::withMessages([
+                    'travel_class' => [
+                        'Invalid travel class.',
+                    ],
+                ]);
+            }
 
             if ($fare <= 0) {
                 throw ValidationException::withMessages([
@@ -107,7 +134,11 @@ class AdminBookingController extends Controller
                 ]);
             }
 
-            $total = round($fare * (int) $booking->adults, 2);
+            // Adult and child fare are equal because
+            // the current Flight table has no separate child fare.
+            // Infant fare is not charged here.
+            $chargeablePassengers = $adults + $children;
+            $total = round($fare * $chargeablePassengers, 2);
 
             if ((float) $agent->wallet < $total) {
                 throw ValidationException::withMessages([
@@ -117,26 +148,36 @@ class AdminBookingController extends Controller
                 ]);
             }
 
-            // Generate unique PNR only after approval.
+            // Generate unique PNR.
             do {
                 $pnr = strtoupper(Str::random(6));
-            } while (Booking::where('pnr', $pnr)->exists());
+            } while (
+                Booking::where('pnr', $pnr)->exists()
+            );
 
-            // Generate ticket reference only after approval.
-            $ticketNumber = '997-' . random_int(
-                1000000000,
-                9999999999
+            // Generate unique ticket number.
+            do {
+                $ticketNumber = '997-' . random_int(
+                    1000000000,
+                    9999999999
+                );
+            } while (
+                Booking::where('ticket_number', $ticketNumber)->exists()
             );
 
             // Deduct wallet.
-            $agent->wallet = (float) $agent->wallet - $total;
+            $agent->wallet = round(
+                (float) $agent->wallet - $total,
+                2
+            );
             $agent->save();
 
             // Deduct seats.
-            $flight->available_seats -= $seatsRequired;
+            $flight->available_seats =
+                (int) $flight->available_seats - $seatsRequired;
             $flight->save();
 
-            // Finalize booking.
+            // Confirm booking.
             $booking->pnr = $pnr;
             $booking->ticket_number = $ticketNumber;
             $booking->total_amount = $total;
@@ -166,7 +207,7 @@ class AdminBookingController extends Controller
 
     /**
      * Admin rejects a Pending booking.
-     * No wallet or seat changes.
+     * No wallet or seat deduction.
      */
     public function reject(Request $request, $id)
     {
@@ -189,11 +230,7 @@ class AdminBookingController extends Controller
             }
 
             $booking->booking_status = 'Rejected';
-
-            if (!empty($validated['remarks'])) {
-                $booking->remarks = $validated['remarks'];
-            }
-
+            $booking->remarks = $validated['remarks'] ?? null;
             $booking->save();
 
             return $booking->load(['agent', 'flight']);
