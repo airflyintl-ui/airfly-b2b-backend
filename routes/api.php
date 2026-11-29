@@ -72,7 +72,8 @@ Route::middleware(['auth:sanctum', 'agent.only'])->group(function () {
 
     // LETSFG SANDBOX FLIGHT SEARCH - TEST ONLY
     Route::post('/sandbox/search-flight', [LetsFgSandboxController::class, 'search']);
-
+   // ACTIVE ADMIN MANUAL FLIGHTS FOR AGENTS
+    Route::get('/agent/flights', [FlightController::class, 'activeForAgents']);
     // WALLET
     Route::get('/wallet/statement', [WalletController::class, 'statement']);
 
