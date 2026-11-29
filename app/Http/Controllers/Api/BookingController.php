@@ -40,7 +40,13 @@ class BookingController extends Controller
 
     /**
      * Agent submits a booking request.
-     * No wallet deduction, seat deduction, PNR or ticket here.
+     *
+     * No wallet deduction.
+     * No seat deduction.
+     * No PNR generation.
+     * No ticket generation.
+     *
+     * Booking remains Pending until Admin approval.
      */
     public function store(Request $request)
     {
@@ -98,11 +104,11 @@ class BookingController extends Controller
             $infants
         ) {
             // Only existing local Admin-managed flights are accepted.
-            // Sandbox search offers are not inserted into this table.
             $flight = Flight::where('id', $validated['flight_id'])
                 ->lockForUpdate()
                 ->firstOrFail();
 
+            // Check flight status.
             if (!$flight->status) {
                 throw ValidationException::withMessages([
                     'flight_id' => [
@@ -111,6 +117,20 @@ class BookingController extends Controller
                 ]);
             }
 
+            // Check available seats without deducting them.
+            // Adults and children require seats.
+            // Infants do not require separate seats.
+            $requiredSeats = $adults + $children;
+
+            if ((int) $flight->available_seats < $requiredSeats) {
+                throw ValidationException::withMessages([
+                    'flight_id' => [
+                        'Not enough seats available for this booking request.',
+                    ],
+                ]);
+            }
+
+            // Check current fare.
             $fare = $validated['travel_class'] === 'Business'
                 ? (float) $flight->business_fare
                 : (float) $flight->economy_fare;
@@ -127,11 +147,17 @@ class BookingController extends Controller
             // the current Flight table has no separate child fare.
             // Infant fare is not charged here.
             $chargeablePassengers = $adults + $children;
-            $total = round($fare * $chargeablePassengers, 2);
+
+            $total = round(
+                $fare * $chargeablePassengers,
+                2
+            );
 
             // Create Pending request only.
-            // No wallet deduction, seat deduction,
-            // PNR generation or ticket generation.
+            // No wallet deduction.
+            // No seat deduction.
+            // No PNR generation.
+            // No ticket generation.
             return Booking::create([
                 'agent_id' => $agent->id,
                 'flight_id' => $flight->id,
@@ -202,6 +228,7 @@ class BookingController extends Controller
 
     /**
      * Agent cancellation.
+     *
      * Pending request: cancel only.
      * Confirmed booking: refund and return seats.
      */
@@ -234,7 +261,8 @@ class BookingController extends Controller
                 ]);
             }
 
-            // Pending request: no refund or seat changes.
+            // Pending request: cancel only.
+            // No refund and no seat changes.
             if ($booking->booking_status === 'Pending') {
                 $booking->booking_status = 'Cancelled';
                 $booking->save();
@@ -254,11 +282,13 @@ class BookingController extends Controller
                 ]);
             }
 
+            // Lock Agent wallet.
             $lockedAgent = $agent->newQuery()
                 ->where('id', $agent->id)
                 ->lockForUpdate()
                 ->firstOrFail();
 
+            // Lock Flight.
             $flight = Flight::where('id', $booking->flight_id)
                 ->lockForUpdate()
                 ->firstOrFail();
@@ -284,7 +314,8 @@ class BookingController extends Controller
             // Return seats for adults and children.
             // Infants are not counted as separate seats.
             $seatsToReturn =
-                (int) $booking->adults + (int) $booking->children;
+                (int) $booking->adults
+                + (int) $booking->children;
 
             $flight->available_seats =
                 (int) $flight->available_seats + $seatsToReturn;
