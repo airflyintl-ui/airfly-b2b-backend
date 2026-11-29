@@ -7,13 +7,11 @@ return new class extends Migration
 {
     public function up(): void
     {
-        // PNR will be generated only after Admin approval.
         DB::statement("
             ALTER TABLE bookings
             MODIFY pnr VARCHAR(255) NULL
         ");
 
-        // Add Rejected status for Admin decisions.
         DB::statement("
             ALTER TABLE bookings
             MODIFY booking_status
@@ -24,14 +22,12 @@ return new class extends Migration
 
     public function down(): void
     {
-        // Give any pending request a unique reference before
-        // restoring the original NOT NULL constraint.
-        $pending = DB::table('bookings')
+        $pendingBookings = DB::table('bookings')
             ->whereNull('pnr')
             ->orderBy('id')
             ->get(['id']);
 
-        foreach ($pending as $booking) {
+        foreach ($pendingBookings as $booking) {
             DB::table('bookings')
                 ->where('id', $booking->id)
                 ->update([
