@@ -12,7 +12,8 @@ use Throwable;
 class FlightController extends Controller
 {
     /**
-     * Flight List
+     * Admin Flight List
+     * Includes active and inactive flights.
      */
     public function index()
     {
@@ -21,6 +22,57 @@ class FlightController extends Controller
             'flights' => Flight::with('airline')
                 ->latest()
                 ->get()
+        ]);
+    }
+
+    /**
+     * Active Manual Flights for Agents
+     *
+     * GET /api/agent/flights
+     *
+     * Returns only active admin-created flights.
+     * Raw DATETIME values are preserved to avoid timezone conversion.
+     */
+    public function activeForAgents()
+    {
+        $flights = Flight::with('airline')
+            ->where('status', true)
+            ->where('available_seats', '>', 0)
+            ->orderBy('departure_time')
+            ->get()
+            ->map(function ($flight) {
+                return [
+                    'id' => $flight->id,
+                    'airline_id' => $flight->airline_id,
+                    'flight_no' => $flight->flight_no,
+                    'from' => $flight->from,
+                    'to' => $flight->to,
+
+                    // Preserve the exact local wall-clock values
+                    // stored in the MySQL DATETIME columns.
+                    'departure_time' => $flight->getRawOriginal('departure_time'),
+                    'arrival_time' => $flight->getRawOriginal('arrival_time'),
+
+                    // Manual fare is already in BDT.
+                    'economy_fare' => $flight->economy_fare,
+                    'business_fare' => $flight->business_fare,
+                    'available_seats' => $flight->available_seats,
+                    'status' => (bool) $flight->status,
+
+                    'airline' => $flight->airline ? [
+                        'id' => $flight->airline->id,
+                        'name' => $flight->airline->name,
+                        'code' => $flight->airline->code ?? null,
+                        'logo' => $flight->airline->logo ?? null,
+                    ] : null,
+                ];
+            });
+
+        return response()->json([
+            'success' => true,
+            'source' => 'AirFly Admin Manual Inventory',
+            'message' => 'Active manual flights retrieved successfully.',
+            'flights' => $flights,
         ]);
     }
 
@@ -113,18 +165,14 @@ class FlightController extends Controller
         }
 
         try {
-
             /*
              * MULTI-CITY SEARCH
              */
             if ($tripType === 'multicity') {
-
                 $segments = $request->input('segments', []);
-
                 $previousSegment = null;
 
                 foreach ($segments as $index => $segment) {
-
                     $from = strtoupper(trim($segment['from']));
                     $to = strtoupper(trim($segment['to']));
                     $date = $segment['departure_date'];
@@ -138,7 +186,6 @@ class FlightController extends Controller
                     }
 
                     if ($previousSegment !== null) {
-
                         if ($from !== $previousSegment['to']) {
                             return response()->json([
                                 'success' => false,
@@ -168,11 +215,7 @@ class FlightController extends Controller
                 $segmentResults = [];
                 $pricing = null;
 
-                /*
-                 * Search each segment separately.
-                 */
                 foreach ($segments as $index => $segment) {
-
                     $result = $letsFG->searchFlights([
                         'from' => $segment['from'],
                         'to' => $segment['to'],
@@ -188,7 +231,6 @@ class FlightController extends Controller
                     ]);
 
                     $segmentData = $result['data'] ?? [];
-
                     $pricing = $result['pricing'] ?? $pricing;
 
                     $segmentResults[] = [
@@ -231,9 +273,8 @@ class FlightController extends Controller
 
             /*
              * ONE WAY / ROUND TRIP
-             * Existing functionality preserved.
+             * Existing LetsFG functionality preserved.
              */
-
             $departureDate = $request->departure_date
                 ?? $request->date;
 
@@ -313,7 +354,6 @@ class FlightController extends Controller
             ]);
 
         } catch (Throwable $e) {
-
             Log::error('AirFly Flight Search Error', [
                 'message' => $e->getMessage(),
                 'trip_type' => $tripType,
