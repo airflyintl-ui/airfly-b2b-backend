@@ -7,6 +7,7 @@ use Illuminate\Http\Request;
 use App\Models\Flight;
 use App\Services\LetsFGService;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Validator;
 use Throwable;
 
 class FlightController extends Controller
@@ -31,7 +32,6 @@ class FlightController extends Controller
      * GET /api/agent/flights
      *
      * Returns only active admin-created flights.
-     * Raw DATETIME values are preserved to avoid timezone conversion.
      */
     public function activeForAgents()
     {
@@ -48,12 +48,10 @@ class FlightController extends Controller
                     'from' => $flight->from,
                     'to' => $flight->to,
 
-                    // Preserve the exact local wall-clock values
-                    // stored in the MySQL DATETIME columns.
+                    // Preserve MySQL local DATETIME values.
                     'departure_time' => $flight->getRawOriginal('departure_time'),
                     'arrival_time' => $flight->getRawOriginal('arrival_time'),
 
-                    // Manual fare is already in BDT.
                     'economy_fare' => $flight->economy_fare,
                     'business_fare' => $flight->business_fare,
                     'available_seats' => $flight->available_seats,
@@ -77,40 +75,50 @@ class FlightController extends Controller
     }
 
     /**
-     * Add Flight
+     * Add Manual Flight
      */
     public function store(Request $request)
     {
-        $request->validate([
-            'airline_id' => 'required|exists:airlines,id',
-            'flight_no' => 'required',
-            'from' => 'required',
-            'to' => 'required',
-            'departure_time' => 'required',
-            'arrival_time' => 'required',
-            'economy_fare' => 'required|numeric',
-            'business_fare' => 'required|numeric',
-            'available_seats' => 'required|integer',
+        $validated = $request->validate([
+            'airline_id' => 'required|integer|exists:airlines,id',
+            'flight_no' => 'required|string|max:50',
+            'from' => 'required|string|size:3',
+            'to' => 'required|string|size:3',
+            'departure_time' => 'required|date',
+            'arrival_time' => 'required|date|after:departure_time',
+            'economy_fare' => 'required|numeric|min:0|max:99999999.99',
+            'business_fare' => 'required|numeric|min:0|max:99999999.99',
+            'available_seats' => 'required|integer|min:0|max:10000',
         ]);
 
+        $from = strtoupper(trim($validated['from']));
+        $to = strtoupper(trim($validated['to']));
+
+        if ($from === $to) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Origin and destination cannot be the same.',
+            ], 422);
+        }
+
         $flight = Flight::create([
-            'airline_id' => $request->airline_id,
-            'flight_no' => strtoupper($request->flight_no),
-            'from' => strtoupper($request->from),
-            'to' => strtoupper($request->to),
-            'departure_time' => $request->departure_time,
-            'arrival_time' => $request->arrival_time,
-            'economy_fare' => $request->economy_fare,
-            'business_fare' => $request->business_fare,
-            'available_seats' => $request->available_seats,
-            'status' => 1,
+            'airline_id' => $validated['airline_id'],
+            'flight_no' => strtoupper(trim($validated['flight_no'])),
+            'from' => $from,
+            'to' => $to,
+            'departure_time' => $validated['departure_time'],
+            'arrival_time' => $validated['arrival_time'],
+            'economy_fare' => $validated['economy_fare'],
+            'business_fare' => $validated['business_fare'],
+            'available_seats' => $validated['available_seats'],
+            'status' => true,
         ]);
 
         return response()->json([
             'success' => true,
             'message' => 'Flight Added Successfully',
-            'flight' => $flight
-        ]);
+            'flight' => $flight->load('airline'),
+        ], 201);
     }
 
     /**
@@ -122,6 +130,9 @@ class FlightController extends Controller
      * One Way
      * Round Trip
      * Multi-City
+     *
+     * LetsFG Sandbox Search Only.
+     * Search results are not bookable.
      */
     public function search(
         Request $request,
@@ -161,6 +172,13 @@ class FlightController extends Controller
             return response()->json([
                 'success' => false,
                 'message' => 'Number of infants cannot exceed number of adults.',
+            ], 422);
+        }
+
+        if (($adults + $children + $infants) > 9) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Maximum 9 passengers are allowed.',
             ], 422);
         }
 
@@ -272,8 +290,7 @@ class FlightController extends Controller
             }
 
             /*
-             * ONE WAY / ROUND TRIP
-             * Existing LetsFG functionality preserved.
+             * ONE WAY / ROUND TRIP SEARCH
              */
             $departureDate = $request->departure_date
                 ?? $request->date;
@@ -395,44 +412,90 @@ class FlightController extends Controller
     }
 
     /**
-     * Update Flight
+     * Update Manual Flight
      */
     public function update(Request $request, $id)
     {
         $flight = Flight::findOrFail($id);
 
+        $validated = $request->validate([
+            'airline_id' => 'required|integer|exists:airlines,id',
+            'flight_no' => 'required|string|max:50',
+            'from' => 'required|string|size:3',
+            'to' => 'required|string|size:3',
+            'departure_time' => 'required|date',
+            'arrival_time' => 'required|date|after:departure_time',
+            'economy_fare' => 'required|numeric|min:0|max:99999999.99',
+            'business_fare' => 'required|numeric|min:0|max:99999999.99',
+            'available_seats' => 'required|integer|min:0|max:10000',
+            'status' => 'required|boolean',
+        ]);
+
+        $from = strtoupper(trim($validated['from']));
+        $to = strtoupper(trim($validated['to']));
+
+        if ($from === $to) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Origin and destination cannot be the same.',
+            ], 422);
+        }
+
+        // Do not reduce available seats below seats already sold.
+        $soldSeats = $flight->bookings()
+            ->where('booking_status', 'Confirmed')
+            ->selectRaw('COALESCE(SUM(adults + children), 0) as total')
+            ->value('total');
+
+        if ((int) $validated['available_seats'] < (int) $soldSeats) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Available seats cannot be less than already confirmed passenger seats.',
+            ], 422);
+        }
+
         $flight->update([
-            'airline_id' => $request->airline_id,
-            'flight_no' => $request->flight_no,
-            'from' => strtoupper($request->from),
-            'to' => strtoupper($request->to),
-            'departure_time' => $request->departure_time,
-            'arrival_time' => $request->arrival_time,
-            'economy_fare' => $request->economy_fare,
-            'business_fare' => $request->business_fare,
-            'available_seats' => $request->available_seats,
-            'status' => $request->status ?? 1,
+            'airline_id' => $validated['airline_id'],
+            'flight_no' => strtoupper(trim($validated['flight_no'])),
+            'from' => $from,
+            'to' => $to,
+            'departure_time' => $validated['departure_time'],
+            'arrival_time' => $validated['arrival_time'],
+            'economy_fare' => $validated['economy_fare'],
+            'business_fare' => $validated['business_fare'],
+            'available_seats' => $validated['available_seats'],
+            'status' => $validated['status'],
         ]);
 
         return response()->json([
             'success' => true,
             'message' => 'Flight Updated Successfully',
-            'flight' => $flight
+            'flight' => $flight->fresh()->load('airline'),
         ]);
     }
 
     /**
      * Delete Flight
+     *
+     * Never delete a flight that has booking history.
+     * Deactivate it instead.
      */
     public function destroy($id)
     {
         $flight = Flight::findOrFail($id);
 
+        if ($flight->bookings()->exists()) {
+            return response()->json([
+                'success' => false,
+                'message' => 'This flight has booking history and cannot be deleted. Please deactivate the flight instead.',
+            ], 409);
+        }
+
         $flight->delete();
 
         return response()->json([
             'success' => true,
-            'message' => 'Flight Deleted Successfully'
+            'message' => 'Flight Deleted Successfully',
         ]);
     }
 }
