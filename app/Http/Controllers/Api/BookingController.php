@@ -26,7 +26,10 @@ class BookingController extends Controller
             ], 401);
         }
 
-        $bookings = Booking::with('flight')
+        $bookings = Booking::with([
+            'flight',
+            'passengers',
+        ])
             ->where('agent_id', $agent->id)
             ->latest()
             ->get();
@@ -61,25 +64,61 @@ class BookingController extends Controller
 
         $validated = $request->validate([
             'flight_id' => 'required|integer|exists:flights,id',
-            'passenger_name' => 'required|string|max:255',
-            'passport' => 'required|string|max:100',
+
+            // Legacy fields retained for compatibility.
+            'passenger_name' => 'nullable|string|max:255',
+            'passport' => 'nullable|string|max:100',
             'nationality' => 'nullable|string|max:100',
             'date_of_birth' => 'nullable|date',
             'gender' => 'nullable|in:Male,Female,Other',
-            'phone' => 'nullable|string|max:30',
-            'email' => 'nullable|email|max:255',
+
+            'phone' => 'required|string|max:30',
+            'email' => 'required|email|max:255',
+
             'journey_type' => 'nullable|in:One Way,Round Trip',
             'travel_class' => 'required|in:Economy,Business',
+
             'adults' => 'required|integer|min:1|max:9',
             'children' => 'nullable|integer|min:0|max:8',
             'infants' => 'nullable|integer|min:0|max:9',
+
             'remarks' => 'nullable|string|max:2000',
+
+            // Individual passenger details.
+            'passengers' => 'required|array|min:1|max:9',
+
+            'passengers.*.passenger_type' =>
+                'required|in:Adult,Child,Infant',
+
+            'passengers.*.first_name' =>
+                'required|string|max:255',
+
+            'passengers.*.last_name' =>
+                'required|string|max:255',
+
+            'passengers.*.date_of_birth' =>
+                'required|date',
+
+            'passengers.*.gender' =>
+                'required|in:Male,Female,Other',
+
+            'passengers.*.nationality' =>
+                'required|string|max:100',
+
+            'passengers.*.passport_number' =>
+                'required|string|max:100',
+
+            'passengers.*.passport_expiry' =>
+                'nullable|date',
         ]);
 
         $adults = (int) $validated['adults'];
         $children = (int) ($validated['children'] ?? 0);
         $infants = (int) ($validated['infants'] ?? 0);
 
+        $passengers = $validated['passengers'];
+
+        // Validate passenger counts.
         if ($infants > $adults) {
             throw ValidationException::withMessages([
                 'infants' => [
@@ -88,7 +127,9 @@ class BookingController extends Controller
             ]);
         }
 
-        if (($adults + $children + $infants) > 9) {
+        $totalPassengers = $adults + $children + $infants;
+
+        if ($totalPassengers > 9) {
             throw ValidationException::withMessages([
                 'passengers' => [
                     'Maximum 9 passengers are allowed per booking.',
@@ -96,15 +137,48 @@ class BookingController extends Controller
             ]);
         }
 
+        if (count($passengers) !== $totalPassengers) {
+            throw ValidationException::withMessages([
+                'passengers' => [
+                    'Passenger details count does not match the passenger counts.',
+                ],
+            ]);
+        }
+
+        // Ensure passenger types match the selected counts.
+        $passengerTypes = array_count_values(
+            array_column($passengers, 'passenger_type')
+        );
+
+        if (
+            ($passengerTypes['Adult'] ?? 0) !== $adults ||
+            ($passengerTypes['Child'] ?? 0) !== $children ||
+            ($passengerTypes['Infant'] ?? 0) !== $infants
+        ) {
+            throw ValidationException::withMessages([
+                'passengers' => [
+                    'Adult, Child and Infant passenger details do not match the selected counts.',
+                ],
+            ]);
+        }
+
+        // First passenger is also stored in legacy booking columns.
+        $firstPassenger = $passengers[0];
+
         $booking = DB::transaction(function () use (
             $validated,
             $agent,
             $adults,
             $children,
-            $infants
+            $infants,
+            $passengers,
+            $firstPassenger
         ) {
-            // Only existing local Admin-managed flights are accepted.
-            $flight = Flight::where('id', $validated['flight_id'])
+            // Lock selected flight.
+            $flight = Flight::where(
+                'id',
+                $validated['flight_id']
+            )
                 ->lockForUpdate()
                 ->firstOrFail();
 
@@ -117,7 +191,6 @@ class BookingController extends Controller
                 ]);
             }
 
-            // Check available seats without deducting them.
             // Adults and children require seats.
             // Infants do not require separate seats.
             $requiredSeats = $adults + $children;
@@ -143,8 +216,7 @@ class BookingController extends Controller
                 ]);
             }
 
-            // Adult and child fare are equal because
-            // the current Flight table has no separate child fare.
+            // Adult and child fare are equal.
             // Infant fare is not charged here.
             $chargeablePassengers = $adults + $children;
 
@@ -153,27 +225,31 @@ class BookingController extends Controller
                 2
             );
 
-            // Create Pending request only.
-            // No wallet deduction.
-            // No seat deduction.
-            // No PNR generation.
-            // No ticket generation.
-            return Booking::create([
+            // Create Pending booking.
+            // PNR and ticket number are generated later by Admin.
+            $booking = Booking::create([
                 'agent_id' => $agent->id,
                 'flight_id' => $flight->id,
 
                 'pnr' => null,
 
-                'passenger_name' => $validated['passenger_name'],
-                'passport' => $validated['passport'],
-                'nationality' => $validated['nationality'] ?? null,
-                'date_of_birth' => $validated['date_of_birth'] ?? null,
-                'gender' => $validated['gender'] ?? null,
+                'passenger_name' =>
+                    trim(
+                        $firstPassenger['first_name'] . ' ' .
+                        $firstPassenger['last_name']
+                    ),
 
-                'phone' => $validated['phone'] ?? null,
-                'email' => $validated['email'] ?? null,
+                'passport' => $firstPassenger['passport_number'],
+                'nationality' => $firstPassenger['nationality'],
+                'date_of_birth' => $firstPassenger['date_of_birth'],
+                'gender' => $firstPassenger['gender'],
 
-                'journey_type' => $validated['journey_type'] ?? 'One Way',
+                'phone' => $validated['phone'],
+                'email' => $validated['email'],
+
+                'journey_type' =>
+                    $validated['journey_type'] ?? 'One Way',
+
                 'travel_class' => $validated['travel_class'],
 
                 'adults' => $adults,
@@ -189,12 +265,39 @@ class BookingController extends Controller
 
                 'remarks' => $validated['remarks'] ?? null,
             ]);
+
+            // Save every passenger separately.
+            $passengerRecords = [];
+
+            foreach ($passengers as $index => $passenger) {
+                $passengerRecords[] = [
+                    'position' => $index + 1,
+                    'passenger_type' => $passenger['passenger_type'],
+                    'first_name' => trim($passenger['first_name']),
+                    'last_name' => trim($passenger['last_name']),
+                    'date_of_birth' => $passenger['date_of_birth'],
+                    'gender' => $passenger['gender'],
+                    'nationality' => trim($passenger['nationality']),
+                    'passport_number' => trim(
+                        $passenger['passport_number']
+                    ),
+                    'passport_expiry' =>
+                        $passenger['passport_expiry'] ?? null,
+                ];
+            }
+
+            $booking->passengers()->createMany($passengerRecords);
+
+            return $booking;
         });
 
         return response()->json([
             'success' => true,
             'message' => 'Booking request submitted. Waiting for Admin approval.',
-            'booking' => $booking->load('flight'),
+            'booking' => $booking->load([
+                'flight',
+                'passengers',
+            ]),
             'booking_status' => 'Pending',
             'payment_status' => 'Pending',
             'wallet_deducted' => false,
@@ -216,7 +319,10 @@ class BookingController extends Controller
             ], 401);
         }
 
-        $booking = Booking::with('flight')
+        $booking = Booking::with([
+            'flight',
+            'passengers',
+        ])
             ->where('agent_id', $agent->id)
             ->findOrFail($id);
 
@@ -308,7 +414,8 @@ class BookingController extends Controller
                 'amount' => $booking->total_amount,
                 'balance_after' => $lockedAgent->wallet,
                 'reference' => 'REFUND-' . $booking->id,
-                'remarks' => 'Booking Cancel Refund - PNR ' . $booking->pnr,
+                'remarks' => 'Booking Cancel Refund - PNR ' .
+                    ($booking->pnr ?? 'Not Generated'),
             ]);
 
             // Return seats for adults and children.
@@ -337,7 +444,10 @@ class BookingController extends Controller
             'success' => true,
             'message' => $result['message'],
             'wallet_balance' => $result['wallet_balance'],
-            'booking' => $result['booking']->load('flight'),
+            'booking' => $result['booking']->load([
+                'flight',
+                'passengers',
+            ]),
         ]);
     }
 
@@ -355,7 +465,10 @@ class BookingController extends Controller
             ], 401);
         }
 
-        $booking = Booking::with('flight')
+        $booking = Booking::with([
+            'flight',
+            'passengers',
+        ])
             ->where('agent_id', $agent->id)
             ->findOrFail($id);
 
