@@ -23,7 +23,11 @@ class AdminBookingController extends Controller
             'status' => 'nullable|in:Pending,Confirmed,Rejected,Cancelled',
         ]);
 
-        $query = Booking::with(['agent', 'flight'])->latest();
+        $query = Booking::with([
+            'agent',
+            'flight',
+            'passengers',
+        ])->latest();
 
         if ($request->filled('status')) {
             $query->where('booking_status', $request->status);
@@ -36,12 +40,15 @@ class AdminBookingController extends Controller
     }
 
     /**
-     * Show one booking.
+     * Show one booking with passenger details.
      */
     public function show($id)
     {
-        $booking = Booking::with(['agent', 'flight'])
-            ->findOrFail($id);
+        $booking = Booking::with([
+            'agent',
+            'flight',
+            'passengers',
+        ])->findOrFail($id);
 
         return response()->json([
             'success' => true,
@@ -110,6 +117,38 @@ class AdminBookingController extends Controller
                 ]);
             }
 
+            // Load and validate passenger records.
+            $passengers = $booking->passengers()->get();
+
+            $totalPassengers = $adults + $children + $infants;
+
+            if ($passengers->count() !== $totalPassengers) {
+                throw ValidationException::withMessages([
+                    'passengers' => [
+                        'Passenger records are missing or do not match the booking counts.',
+                    ],
+                ]);
+            }
+
+            // Count passenger types.
+            $passengerTypes = $passengers
+                ->groupBy('passenger_type')
+                ->map(function ($items) {
+                    return $items->count();
+                });
+
+            if (
+                ($passengerTypes->get('Adult', 0) !== $adults) ||
+                ($passengerTypes->get('Child', 0) !== $children) ||
+                ($passengerTypes->get('Infant', 0) !== $infants)
+            ) {
+                throw ValidationException::withMessages([
+                    'passengers' => [
+                        'Passenger types do not match the booking counts.',
+                    ],
+                ]);
+            }
+
             // Adults and children require seats.
             // Infants do not require separate seats.
             $seatsRequired = $adults + $children;
@@ -147,8 +186,7 @@ class AdminBookingController extends Controller
                 ]);
             }
 
-            // Adult and child fare are equal because
-            // the current Flight table has no separate child fare.
+            // Adult and child fare are equal.
             // Infant fare is not charged.
             $chargeablePassengers = $adults + $children;
 
@@ -167,6 +205,7 @@ class AdminBookingController extends Controller
             }
 
             // Generate unique PNR.
+            // Database unique index should also exist.
             do {
                 $pnr = strtoupper(Str::random(6));
             } while (
@@ -174,6 +213,7 @@ class AdminBookingController extends Controller
             );
 
             // Generate unique ticket number.
+            // Database unique index should also exist.
             do {
                 $ticketNumber = '997-' . random_int(
                     1000000000,
@@ -216,7 +256,11 @@ class AdminBookingController extends Controller
                 'remarks' => 'Admin Approved Flight Booking - PNR ' . $pnr,
             ]);
 
-            return $booking->load(['agent', 'flight']);
+            return $booking->load([
+                'agent',
+                'flight',
+                'passengers',
+            ]);
         });
 
         return response()->json([
@@ -228,7 +272,9 @@ class AdminBookingController extends Controller
 
     /**
      * Admin rejects a Pending booking.
-     * No wallet or seat deduction.
+     *
+     * No wallet deduction.
+     * No seat deduction.
      */
     public function reject(Request $request, $id)
     {
@@ -258,7 +304,11 @@ class AdminBookingController extends Controller
 
             $booking->save();
 
-            return $booking->load(['agent', 'flight']);
+            return $booking->load([
+                'agent',
+                'flight',
+                'passengers',
+            ]);
         });
 
         return response()->json([
