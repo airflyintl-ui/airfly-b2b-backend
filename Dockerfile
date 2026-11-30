@@ -25,8 +25,8 @@ RUN apt-get update && apt-get install -y \
 RUN printf "upload_max_filesize=10M\npost_max_size=12M\nmax_file_uploads=20\n" \
     > /usr/local/etc/php/conf.d/uploads.ini
 
-# Install Composer
-COPY --from=composer:latest /usr/bin/composer /usr/bin/composer
+# Install Composer 2
+COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
 
 # Set working directory
 WORKDIR /var/www
@@ -40,10 +40,8 @@ RUN composer install \
     --no-interaction \
     --prefer-dist \
     --optimize-autoloader \
-    --no-scripts
-
-# Clear Laravel configuration cache
-RUN php artisan config:clear
+    --no-scripts \
+    --no-progress
 
 # Create required Laravel directories
 RUN mkdir -p \
@@ -55,6 +53,10 @@ RUN mkdir -p \
 
 # Set permissions
 RUN chown -R www-data:www-data storage bootstrap/cache
+
+# Run Laravel package discovery and clear config cache
+RUN php artisan package:discover --ansi \
+    && php artisan config:clear
 
 # Check Laravel bootstrap
 RUN php -d display_errors=1 -r "require 'vendor/autoload.php'; require 'bootstrap/app.php'; echo 'Laravel Bootstrap OK';"
