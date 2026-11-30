@@ -2,18 +2,12 @@
 
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Schema\Blueprint;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
 return new class extends Migration
 {
     public function up(): void
     {
-        // PNR is generated later when Admin approves the booking.
-        DB::statement(
-            'ALTER TABLE bookings MODIFY pnr VARCHAR(255) NULL'
-        );
-
         Schema::create('booking_passengers', function (Blueprint $table) {
             $table->id();
 
@@ -52,16 +46,5 @@ return new class extends Migration
     public function down(): void
     {
         Schema::dropIfExists('booking_passengers');
-
-        // Restore a non-null PNR safely if this migration is rolled back.
-        DB::statement(
-            "UPDATE bookings
-             SET pnr = CONCAT('PENDING-', id)
-             WHERE pnr IS NULL"
-        );
-
-        DB::statement(
-            'ALTER TABLE bookings MODIFY pnr VARCHAR(255) NOT NULL'
-        );
     }
 };
