@@ -136,10 +136,31 @@ Route::middleware(['auth:admin', 'admin.only'])->group(function () {
         AdminBookingController::class,
         'reject'
     ]);
-    // ADMIN GROUP FARE REQUEST MANAGEMENT
-    Route::get('/admin/group-fare-requests', [AdminGroupFareRequestController::class, 'index']);
-    Route::get('/admin/group-fare-requests/{id}', [AdminGroupFareRequestController::class, 'show']);
-    Route::put('/admin/group-fare-requests/{id}', [AdminGroupFareRequestController::class, 'update']);
+  // ADMIN GROUP FARE REQUEST MANAGEMENT
+Route::get('/admin/group-fare-requests', [
+    AdminGroupFareRequestController::class,
+    'index'
+]);
+
+Route::get('/admin/group-fare-requests/{id}/document/preview', [
+    AdminGroupFareRequestController::class,
+    'documentPreview'
+]);
+
+Route::get('/admin/group-fare-requests/{id}/document/download', [
+    AdminGroupFareRequestController::class,
+    'documentDownload'
+]);
+
+Route::get('/admin/group-fare-requests/{id}', [
+    AdminGroupFareRequestController::class,
+    'show'
+]);
+
+Route::put('/admin/group-fare-requests/{id}', [
+    AdminGroupFareRequestController::class,
+    'update'
+]);
 
     // ADMIN GROUP FARE MANAGEMENT
     Route::get('/admin/group-fares', [AdminGroupFareController::class, 'index']);
