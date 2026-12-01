@@ -29,6 +29,9 @@ class AdminGroupFareController extends Controller
 
     /**
      * Admin: Create offer.
+     *
+     * Draft offers may contain incomplete information.
+     * Published offers must contain all required fare details.
      */
     public function store(Request $request)
     {
@@ -40,13 +43,13 @@ class AdminGroupFareController extends Controller
             'description' => 'nullable|string',
             'terms_conditions' => 'nullable|string',
 
-            // Legacy single-fare support.
-            'airline_name' => 'required_without:dates|nullable|string|max:255',
-            'departure_date' => 'required_without:dates|date',
-            'fare' => 'required_without:dates|nullable|numeric|min:0',
-            'currency' => 'required_without:dates|string|max:10',
-            'total_seats' => 'required_without:dates|integer|min:0',
-            'available_seats' => 'required_without:dates|integer|min:0',
+            // Legacy single-fare fields.
+            'airline_name' => 'nullable|string|max:255',
+            'departure_date' => 'nullable|date',
+            'fare' => 'nullable|numeric|min:0',
+            'currency' => 'nullable|string|max:10',
+            'total_seats' => 'nullable|integer|min:0',
+            'available_seats' => 'nullable|integer|min:0',
 
             'return_date' => 'nullable|date',
 
@@ -87,6 +90,7 @@ class AdminGroupFareController extends Controller
 
         $this->validateSeatCapacity($dates);
 
+        // Use the first date row for legacy parent fields.
         $firstDate = $dates[0] ?? [];
 
         $departureDate = $firstDate['departure_date']
@@ -121,6 +125,8 @@ class AdminGroupFareController extends Controller
                 ?? $validated['available_seats']
                 ?? null,
         ];
+
+        $this->validateLegacySeatCapacity($legacy);
 
         $this->validatePublishableData(
             $status,
@@ -273,15 +279,17 @@ class AdminGroupFareController extends Controller
             'airline_name' => $validated['airline_name']
                 ?? $offer->airline_name,
 
-            'departure_date' => $validated['departure_date']
-                ?? $offer->departure_date?->format('Y-m-d'),
+            'departure_date' => array_key_exists('departure_date', $validated)
+                ? $validated['departure_date']
+                : $offer->departure_date?->format('Y-m-d'),
 
             'fare' => array_key_exists('fare', $validated)
                 ? $validated['fare']
                 : $offer->fare,
 
             'currency' => $validated['currency']
-                ?? $offer->currency,
+                ?? $offer->currency
+                ?? 'BDT',
 
             'total_seats' => array_key_exists('total_seats', $validated)
                 ? $validated['total_seats']
@@ -292,8 +300,8 @@ class AdminGroupFareController extends Controller
                 : $offer->available_seats,
         ];
 
-        // When date-wise rows exist, parent fields follow the
-        // first resulting date row, not only submitted fields.
+        // When date-wise rows exist, parent fields follow
+        // the first resulting date row.
         if (!empty($effectiveDates)) {
             $firstDate = $effectiveDates[0];
 
@@ -314,6 +322,8 @@ class AdminGroupFareController extends Controller
             $effectiveDates,
             $effectiveLegacy
         );
+
+        $this->validateLegacySeatCapacity($effectiveLegacy);
 
         $returnDate = array_key_exists('return_date', $validated)
             ? $validated['return_date']
@@ -341,8 +351,7 @@ class AdminGroupFareController extends Controller
         DB::transaction(function () use (
             $offer,
             $validated,
-            $effectiveLegacy,
-            $status
+            $effectiveLegacy
         ) {
             $offerData = collect($validated)
                 ->except('dates')
@@ -356,8 +365,8 @@ class AdminGroupFareController extends Controller
                 $offerData['destination'] = strtoupper(trim($offerData['destination']));
             }
 
-            // Synchronize parent fields using effective first date.
-            if (!empty($validated['dates'])) {
+            // Synchronize parent fields when date rows are submitted.
+            if (array_key_exists('dates', $validated)) {
                 $offerData['airline_name'] = $effectiveLegacy['airline_name'];
                 $offerData['departure_date'] = $effectiveLegacy['departure_date'];
                 $offerData['fare'] = $effectiveLegacy['fare'];
@@ -372,7 +381,10 @@ class AdminGroupFareController extends Controller
                     : null;
             }
 
-            if (array_key_exists('currency', $offerData) && $offerData['currency'] !== null) {
+            if (
+                array_key_exists('currency', $offerData) &&
+                $offerData['currency'] !== null
+            ) {
                 $offerData['currency'] = strtoupper($offerData['currency']);
             }
 
@@ -423,8 +435,12 @@ class AdminGroupFareController extends Controller
                 'currency' => $date->currency,
                 'flight_type' => $date->flight_type,
                 'connection_type' => $date->connection_type,
+                'transit_hours' => $date->transit_hours,
+                'transit_minutes' => $date->transit_minutes,
+                'stops' => $date->stops,
                 'total_seats' => $date->total_seats,
                 'available_seats' => $date->available_seats,
+                'is_active' => $date->is_active,
             ];
         })->values()->all();
 
@@ -500,6 +516,7 @@ class AdminGroupFareController extends Controller
             return;
         }
 
+        // Legacy single-fare publishing validation.
         $requiredFields = [
             'airline_name',
             'departure_date',
@@ -531,7 +548,7 @@ class AdminGroupFareController extends Controller
     }
 
     /**
-     * Validate seat capacity when both values are provided.
+     * Validate seat capacity for date-wise entries.
      */
     private function validateSeatCapacity(array $dates): void
     {
@@ -545,6 +562,22 @@ class AdminGroupFareController extends Controller
                         'Available seats cannot exceed total seats.',
                 ]);
             }
+        }
+    }
+
+    /**
+     * Validate legacy parent seat capacity.
+     */
+    private function validateLegacySeatCapacity(array $legacy): void
+    {
+        if (
+            isset($legacy['total_seats'], $legacy['available_seats']) &&
+            $legacy['available_seats'] > $legacy['total_seats']
+        ) {
+            throw ValidationException::withMessages([
+                'available_seats' =>
+                    'Available seats cannot exceed total seats.',
+            ]);
         }
     }
 
