@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Models\GroupFareOffer;
 use App\Models\GroupFareOfferDate;
 use App\Models\GroupFareRequest;
+use App\Models\GroupFareRequestDocument;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
@@ -61,23 +62,53 @@ class AgentGroupFareController extends Controller
             'contact_person' => 'required|string|max:255',
             'contact_number' => 'required|string|max:30',
             'contact_email' => 'nullable|email|max:255',
+
+            // Legacy single-document support
             'document' => 'nullable|file|mimes:pdf,jpg,jpeg,png|max:5120',
+
+            // New multiple-document support
+            'documents' => 'nullable|array|max:10',
+            'documents.*' => 'file|mimes:pdf,jpg,jpeg,png|max:5120',
         ]);
 
+        $uploadedPaths = [];
         $documentPath = null;
-
-        if ($request->hasFile('document')) {
-            $documentPath = $request->file('document')
-                ->store('group-fare-documents');
-        }
+        $uploadedDocuments = [];
 
         try {
+            // Preserve support for the old single document field.
+            if ($request->hasFile('document')) {
+                $documentPath = $request->file('document')
+                    ->store('group-fare-documents');
+
+                $uploadedPaths[] = $documentPath;
+            }
+
+            // Store all newly uploaded documents.
+            foreach ($request->file('documents', []) as $file) {
+                $path = $file->store('group-fare-documents');
+
+                $uploadedPaths[] = $path;
+
+                $uploadedDocuments[] = [
+                    'document_path' => $path,
+                    'original_name' => $file->getClientOriginalName(),
+                    'mime_type' => $file->getMimeType()
+                        ?: $file->getClientMimeType(),
+                    'file_size' => $file->getSize(),
+                ];
+            }
+
             $groupFareRequest = DB::transaction(function () use (
                 $validated,
                 $request,
-                $documentPath
+                $documentPath,
+                $uploadedDocuments
             ) {
-                $offer = GroupFareOffer::where('id', $validated['group_fare_offer_id'])
+                $offer = GroupFareOffer::where(
+                    'id',
+                    $validated['group_fare_offer_id']
+                )
                     ->where('status', 'published')
                     ->lockForUpdate()
                     ->first();
@@ -100,10 +131,17 @@ class AgentGroupFareController extends Controller
                         ]);
                     }
 
-                    $date = GroupFareOfferDate::where('id', $validated['group_fare_offer_date_id'])
+                    $date = GroupFareOfferDate::where(
+                        'id',
+                        $validated['group_fare_offer_date_id']
+                    )
                         ->where('group_fare_offer_id', $offer->id)
                         ->where('is_active', true)
-                        ->whereDate('departure_date', '>=', now()->toDateString())
+                        ->whereDate(
+                            'departure_date',
+                            '>=',
+                            now()->toDateString()
+                        )
                         ->lockForUpdate()
                         ->first();
 
@@ -114,7 +152,10 @@ class AgentGroupFareController extends Controller
                         ]);
                     }
 
-                    if ($validated['passenger_count'] > $date->available_seats) {
+                    if (
+                        $validated['passenger_count'] >
+                        $date->available_seats
+                    ) {
                         throw ValidationException::withMessages([
                             'passenger_count' =>
                                 'Requested passengers exceed available seats.',
@@ -131,7 +172,8 @@ class AgentGroupFareController extends Controller
 
                     if (
                         $offer->departure_date < now()->toDateString() ||
-                        $validated['passenger_count'] > $offer->available_seats
+                        $validated['passenger_count'] >
+                        $offer->available_seats
                     ) {
                         throw ValidationException::withMessages([
                             'passenger_count' =>
@@ -140,28 +182,36 @@ class AgentGroupFareController extends Controller
                     }
                 }
 
+                // Preserve the request-time flight and fare snapshot.
                 $snapshot = [
                     'departure_date_snapshot' => $date
                         ? $date->departure_date->format('Y-m-d')
                         : $offer->departure_date->format('Y-m-d'),
+
                     'airline_name_snapshot' => $date
                         ? $date->airline_name
                         : $offer->airline_name,
+
                     'flight_number_snapshot' => $date?->flight_number,
+
                     'fare_snapshot' => $date
                         ? $date->fare
                         : $offer->fare,
+
                     'currency_snapshot' => $date
                         ? $date->currency
                         : $offer->currency,
+
                     'flight_type_snapshot' => $date?->flight_type,
                     'transit_hours_snapshot' => $date?->transit_hours,
                     'transit_minutes_snapshot' => $date?->transit_minutes,
                     'connection_type_snapshot' => $date?->connection_type,
                     'stops_snapshot' => $date?->stops,
+
                     'total_seats_snapshot' => $date
                         ? $date->total_seats
                         : $offer->total_seats,
+
                     'available_seats_snapshot' => $date
                         ? $date->available_seats
                         : $offer->available_seats,
@@ -169,8 +219,6 @@ class AgentGroupFareController extends Controller
 
                 $groupFareRequest = new GroupFareRequest();
 
-                // forceFill keeps compatibility with the existing database
-                // contact_person and contact_number column names.
                 $groupFareRequest->forceFill(array_merge([
                     'group_fare_offer_id' => $offer->id,
                     'group_fare_offer_date_id' => $date?->id,
@@ -185,12 +233,23 @@ class AgentGroupFareController extends Controller
 
                 $groupFareRequest->save();
 
+                // Save multiple document records linked to this request.
+                foreach ($uploadedDocuments as $document) {
+                    GroupFareRequestDocument::create(array_merge(
+                        $document,
+                        [
+                            'group_fare_request_id' =>
+                                $groupFareRequest->id,
+                        ]
+                    ));
+                }
+
                 return $groupFareRequest;
             });
         } catch (\Throwable $exception) {
-            // Remove uploaded document if database save fails.
-            if ($documentPath) {
-                Storage::delete($documentPath);
+            // Remove newly uploaded files if saving fails.
+            if (!empty($uploadedPaths)) {
+                Storage::delete($uploadedPaths);
             }
 
             throw $exception;
@@ -199,7 +258,11 @@ class AgentGroupFareController extends Controller
         return response()->json([
             'success' => true,
             'message' => 'Group Fare Request Submitted Successfully',
-            'request' => $groupFareRequest->load(['offer', 'offerDate']),
+            'request' => $groupFareRequest->load([
+                'offer',
+                'offerDate',
+                'documents',
+            ]),
         ], 201);
     }
 
@@ -211,6 +274,7 @@ class AgentGroupFareController extends Controller
         $requests = GroupFareRequest::with([
             'offer',
             'offerDate',
+            'documents',
         ])
             ->where('agent_id', $request->user()->id)
             ->latest()
