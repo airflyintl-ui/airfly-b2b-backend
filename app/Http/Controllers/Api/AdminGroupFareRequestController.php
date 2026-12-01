@@ -7,6 +7,7 @@ use App\Models\GroupFareOfferDate;
 use App\Models\GroupFareRequest;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\Rule;
 
 class AdminGroupFareRequestController extends Controller
@@ -45,6 +46,84 @@ class AdminGroupFareRequestController extends Controller
             'success' => true,
             'request' => $groupRequest,
         ]);
+    }
+
+    /**
+     * Admin: Preview Agent Uploaded Document
+     */
+    public function documentPreview($id)
+    {
+        $groupRequest = GroupFareRequest::findOrFail($id);
+
+        $path = $this->getValidDocumentPath($groupRequest);
+
+        $mimeType = Storage::mimeType($path);
+
+        $allowedMimeTypes = [
+            'application/pdf',
+            'image/jpeg',
+            'image/png',
+        ];
+
+        abort_unless(
+            in_array($mimeType, $allowedMimeTypes, true),
+            404,
+            'Unsupported document format.'
+        );
+
+        return Storage::response(
+            $path,
+            basename($path),
+            [
+                'Content-Type' => $mimeType,
+                'Content-Disposition' => 'inline; filename="' .
+                    basename($path) . '"',
+                'X-Content-Type-Options' => 'nosniff',
+                'Cache-Control' => 'private, no-store',
+            ]
+        );
+    }
+
+    /**
+     * Admin: Download Agent Uploaded Document
+     */
+    public function documentDownload($id)
+    {
+        $groupRequest = GroupFareRequest::findOrFail($id);
+
+        $path = $this->getValidDocumentPath($groupRequest);
+
+        return Storage::download(
+            $path,
+            basename($path),
+            [
+                'X-Content-Type-Options' => 'nosniff',
+                'Cache-Control' => 'private, no-store',
+            ]
+        );
+    }
+
+    /**
+     * Validate the stored document path.
+     */
+    private function getValidDocumentPath(GroupFareRequest $groupRequest): string
+    {
+        $path = $groupRequest->document_path;
+
+        abort_if(
+            empty($path) ||
+            !str_starts_with($path, 'group-fare-documents/'),
+            404,
+            'No uploaded document found.'
+        );
+
+        abort_unless(
+            Storage::exists($path),
+            404,
+            'Uploaded document not found.'
+        );
+
+        return $path;
     }
 
     /**
