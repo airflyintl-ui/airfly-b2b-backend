@@ -2,6 +2,7 @@
 
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Support\Facades\DB;
+use RuntimeException;
 
 return new class extends Migration
 {
@@ -11,7 +12,10 @@ return new class extends Migration
     private array $nullableColumns = [
         'group_fare_offers' => [
             'airline_name',
+            'departure_date',
             'fare',
+            'total_seats',
+            'available_seats',
         ],
 
         'group_fare_offer_dates' => [
@@ -40,6 +44,7 @@ return new class extends Migration
 
     public function down(): void
     {
+        // Check all columns first, before changing any column.
         foreach ($this->nullableColumns as $table => $columns) {
             foreach ($columns as $column) {
                 $hasNullValues = DB::table($table)
@@ -51,7 +56,12 @@ return new class extends Migration
                         "Cannot rollback: {$table}.{$column} contains NULL values."
                     );
                 }
+            }
+        }
 
+        // Restore NOT NULL only after all checks pass.
+        foreach ($this->nullableColumns as $table => $columns) {
+            foreach ($columns as $column) {
                 $this->changeColumnNullability(
                     $table,
                     $column,
