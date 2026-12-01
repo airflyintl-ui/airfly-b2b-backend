@@ -22,6 +22,7 @@ class GroupFareOffer extends Model
         'currency',
         'total_seats',
         'available_seats',
+        'notice_text',
         'description',
         'terms_conditions',
         'status',
@@ -38,5 +39,10 @@ class GroupFareOffer extends Model
     public function requests(): HasMany
     {
         return $this->hasMany(GroupFareRequest::class);
+    }
+
+    public function dates(): HasMany
+    {
+        return $this->hasMany(GroupFareOfferDate::class);
     }
 }
