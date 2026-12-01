@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Models\GroupFareOfferDate;
 use App\Models\GroupFareRequest;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -15,13 +16,17 @@ class AdminGroupFareRequestController extends Controller
      */
     public function index()
     {
-        $requests = GroupFareRequest::with(['offer', 'agent'])
+        $requests = GroupFareRequest::with([
+            'offer',
+            'offerDate',
+            'agent',
+        ])
             ->latest()
             ->get();
 
         return response()->json([
             'success' => true,
-            'requests' => $requests
+            'requests' => $requests,
         ]);
     }
 
@@ -30,12 +35,15 @@ class AdminGroupFareRequestController extends Controller
      */
     public function show($id)
     {
-        $groupRequest = GroupFareRequest::with(['offer', 'agent'])
-            ->findOrFail($id);
+        $groupRequest = GroupFareRequest::with([
+            'offer',
+            'offerDate',
+            'agent',
+        ])->findOrFail($id);
 
         return response()->json([
             'success' => true,
-            'request' => $groupRequest
+            'request' => $groupRequest,
         ]);
     }
 
@@ -47,45 +55,86 @@ class AdminGroupFareRequestController extends Controller
         $validated = $request->validate([
             'status' => [
                 'required',
-                Rule::in(['approved', 'rejected'])
+                Rule::in(['approved', 'rejected']),
             ],
             'admin_note' => 'nullable|string|max:2000',
         ]);
 
         return DB::transaction(function () use ($validated, $id) {
 
-            $groupRequest = GroupFareRequest::with('offer')
-                ->lockForUpdate()
+            // Lock the request to prevent duplicate processing.
+            $groupRequest = GroupFareRequest::lockForUpdate()
                 ->findOrFail($id);
 
             if ($groupRequest->status !== 'pending') {
                 return response()->json([
                     'success' => false,
-                    'message' => 'This request has already been processed.'
+                    'message' => 'This request has already been processed.',
                 ], 422);
             }
 
             if ($validated['status'] === 'approved') {
+
+                // Lock the parent offer.
                 $offer = $groupRequest->offer()
                     ->lockForUpdate()
-                    ->firstOrFail();
+                    ->first();
 
-                if (
-                    $offer->status !== 'published' ||
-                    $offer->available_seats < $groupRequest->passenger_count
-                ) {
+                if (!$offer || $offer->status !== 'published') {
                     return response()->json([
                         'success' => false,
-                        'message' => 'Offer is unavailable or seats are insufficient.'
+                        'message' => 'Offer is unavailable.',
                     ], 422);
                 }
 
-                $offer->decrement(
-                    'available_seats',
-                    $groupRequest->passenger_count
-                );
+                if ($groupRequest->group_fare_offer_date_id) {
+
+                    // New date-wise request: use the selected date's seats.
+                    $offerDate = GroupFareOfferDate::where(
+                        'id',
+                        $groupRequest->group_fare_offer_date_id
+                    )
+                        ->where('group_fare_offer_id', $offer->id)
+                        ->lockForUpdate()
+                        ->first();
+
+                    if (
+                        !$offerDate ||
+                        !$offerDate->is_active ||
+                        $offerDate->available_seats < $groupRequest->passenger_count
+                    ) {
+                        return response()->json([
+                            'success' => false,
+                            'message' => 'Selected departure date is unavailable or seats are insufficient.',
+                        ], 422);
+                    }
+
+                    // Reduce seats only from the selected date.
+                    $offerDate->decrement(
+                        'available_seats',
+                        $groupRequest->passenger_count
+                    );
+
+                } else {
+
+                    // Legacy request: use the parent offer's seats.
+                    if (
+                        $offer->available_seats < $groupRequest->passenger_count
+                    ) {
+                        return response()->json([
+                            'success' => false,
+                            'message' => 'Offer seats are insufficient.',
+                        ], 422);
+                    }
+
+                    $offer->decrement(
+                        'available_seats',
+                        $groupRequest->passenger_count
+                    );
+                }
             }
 
+            // Update request status and admin note.
             $groupRequest->status = $validated['status'];
             $groupRequest->admin_note = $validated['admin_note'] ?? null;
             $groupRequest->save();
@@ -94,7 +143,11 @@ class AdminGroupFareRequestController extends Controller
                 'success' => true,
                 'message' => 'Group Fare Request ' .
                     ucfirst($validated['status']) . ' Successfully',
-                'request' => $groupRequest->fresh(['offer', 'agent'])
+                'request' => $groupRequest->fresh([
+                    'offer',
+                    'offerDate',
+                    'agent',
+                ]),
             ]);
         });
     }
