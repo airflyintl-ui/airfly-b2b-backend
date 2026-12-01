@@ -14,18 +14,40 @@ class GroupFareRequest extends Model
 
     protected $fillable = [
         'group_fare_offer_id',
+        'group_fare_offer_date_id',
         'agent_id',
         'passenger_count',
-        'contact_person',
-        'contact_number',
+        'contact_name',
+        'contact_phone',
         'contact_email',
         'document_path',
         'status',
         'admin_note',
+
+        // Request-time snapshot
+        'departure_date_snapshot',
+        'airline_name_snapshot',
+        'flight_number_snapshot',
+        'fare_snapshot',
+        'currency_snapshot',
+        'flight_type_snapshot',
+        'transit_hours_snapshot',
+        'transit_minutes_snapshot',
+        'connection_type_snapshot',
+        'stops_snapshot',
+        'total_seats_snapshot',
+        'available_seats_snapshot',
     ];
 
     protected $casts = [
         'passenger_count' => 'integer',
+        'departure_date_snapshot' => 'date',
+        'fare_snapshot' => 'decimal:2',
+        'transit_hours_snapshot' => 'integer',
+        'transit_minutes_snapshot' => 'integer',
+        'stops_snapshot' => 'integer',
+        'total_seats_snapshot' => 'integer',
+        'available_seats_snapshot' => 'integer',
     ];
 
     public function offer(): BelongsTo
@@ -36,8 +58,19 @@ class GroupFareRequest extends Model
         );
     }
 
+    public function offerDate(): BelongsTo
+    {
+        return $this->belongsTo(
+            GroupFareOfferDate::class,
+            'group_fare_offer_date_id'
+        );
+    }
+
     public function agent(): BelongsTo
     {
-        return $this->belongsTo(Agent::class);
+        return $this->belongsTo(
+            Agent::class,
+            'agent_id'
+        );
     }
 }
