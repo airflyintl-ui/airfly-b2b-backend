@@ -15,7 +15,40 @@ use Illuminate\Validation\ValidationException;
 class AgentGroupFareController extends Controller
 {
     /**
-     * Agent: View Published Group Fare Offers
+     * Hide inventory information from agent responses.
+     */
+    private function hideInventoryFields($model): void
+    {
+        if (!$model) {
+            return;
+        }
+
+        $model->makeHidden([
+            'total_seats',
+            'available_seats',
+        ]);
+    }
+
+    /**
+     * Hide inventory information from a request response.
+     */
+    private function hideRequestInventoryFields(
+        GroupFareRequest $groupFareRequest
+    ): void {
+        $groupFareRequest->makeHidden([
+            'total_seats_snapshot',
+            'available_seats_snapshot',
+        ]);
+
+        $this->hideInventoryFields($groupFareRequest->offer);
+        $this->hideInventoryFields($groupFareRequest->offerDate);
+    }
+
+    /**
+     * Agent: View Published Group Fare Offers.
+     *
+     * Inventory is managed internally by Admin.
+     * Agents can see published future dates even when seats are zero.
      */
     public function index()
     {
@@ -25,7 +58,6 @@ class AgentGroupFareController extends Controller
             'dates' => function ($query) use ($today) {
                 $query->where('is_active', true)
                     ->whereDate('departure_date', '>=', $today)
-                    ->where('available_seats', '>', 0)
                     ->orderBy('departure_date');
             },
         ])
@@ -33,16 +65,23 @@ class AgentGroupFareController extends Controller
             ->where(function ($query) use ($today) {
                 $query->whereHas('dates', function ($dateQuery) use ($today) {
                     $dateQuery->where('is_active', true)
-                        ->whereDate('departure_date', '>=', $today)
-                        ->where('available_seats', '>', 0);
+                        ->whereDate('departure_date', '>=', $today);
                 })->orWhere(function ($legacyQuery) use ($today) {
                     $legacyQuery->whereDoesntHave('dates')
-                        ->where('available_seats', '>', 0)
                         ->whereDate('departure_date', '>=', $today);
                 });
             })
             ->latest()
             ->get();
+
+        // Never expose seat inventory to agents.
+        $offers->each(function ($offer) {
+            $this->hideInventoryFields($offer);
+
+            $offer->dates->each(function ($date) {
+                $this->hideInventoryFields($date);
+            });
+        });
 
         return response()->json([
             'success' => true,
@@ -51,7 +90,10 @@ class AgentGroupFareController extends Controller
     }
 
     /**
-     * Agent: Submit Group Fare Request
+     * Agent: Submit Group Fare Request.
+     *
+     * Requests are accepted regardless of current seat inventory.
+     * Admin will verify inventory during approval.
      */
     public function store(Request $request)
     {
@@ -63,10 +105,10 @@ class AgentGroupFareController extends Controller
             'contact_number' => 'required|string|max:30',
             'contact_email' => 'nullable|email|max:255',
 
-            // Legacy single-document support
+            // Legacy single-document support.
             'document' => 'nullable|file|mimes:pdf,jpg,jpeg,png|max:5120',
 
-            // New multiple-document support
+            // New multiple-document support.
             'documents' => 'nullable|array|max:10',
             'documents.*' => 'file|mimes:pdf,jpg,jpeg,png|max:5120',
         ]);
@@ -152,15 +194,8 @@ class AgentGroupFareController extends Controller
                         ]);
                     }
 
-                    if (
-                        $validated['passenger_count'] >
-                        $date->available_seats
-                    ) {
-                        throw ValidationException::withMessages([
-                            'passenger_count' =>
-                                'Requested passengers exceed available seats.',
-                        ]);
-                    }
+                    // No seat availability check here.
+                    // Admin checks inventory when approving the request.
                 } else {
                     // Backward compatibility for old single-date offers.
                     if (!empty($validated['group_fare_offer_date_id'])) {
@@ -170,19 +205,18 @@ class AgentGroupFareController extends Controller
                         ]);
                     }
 
-                    if (
-                        $offer->departure_date < now()->toDateString() ||
-                        $validated['passenger_count'] >
-                        $offer->available_seats
-                    ) {
+                    if ($offer->departure_date < now()->toDateString()) {
                         throw ValidationException::withMessages([
-                            'passenger_count' =>
-                                'This Group Fare Offer does not have enough available seats.',
+                            'group_fare_offer_id' =>
+                                'The departure date has already passed.',
                         ]);
                     }
+
+                    // No seat availability check here either.
                 }
 
                 // Preserve the request-time flight and fare snapshot.
+                // These values remain stored internally for Admin.
                 $snapshot = [
                     'departure_date_snapshot' => $date
                         ? $date->departure_date->format('Y-m-d')
@@ -255,19 +289,23 @@ class AgentGroupFareController extends Controller
             throw $exception;
         }
 
+        $groupFareRequest->load([
+            'offer',
+            'offerDate',
+            'documents',
+        ]);
+
+        $this->hideRequestInventoryFields($groupFareRequest);
+
         return response()->json([
             'success' => true,
             'message' => 'Group Fare Request Submitted Successfully',
-            'request' => $groupFareRequest->load([
-                'offer',
-                'offerDate',
-                'documents',
-            ]),
+            'request' => $groupFareRequest,
         ], 201);
     }
 
     /**
-     * Agent: View Own Group Fare Requests
+     * Agent: View Own Group Fare Requests.
      */
     public function myRequests(Request $request)
     {
@@ -279,6 +317,11 @@ class AgentGroupFareController extends Controller
             ->where('agent_id', $request->user()->id)
             ->latest()
             ->get();
+
+        // Hide live and snapshot inventory from agent responses.
+        $requests->each(function ($groupFareRequest) {
+            $this->hideRequestInventoryFields($groupFareRequest);
+        });
 
         return response()->json([
             'success' => true,
