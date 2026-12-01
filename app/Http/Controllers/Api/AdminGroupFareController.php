@@ -64,7 +64,7 @@ class AdminGroupFareController extends Controller
             'dates' => 'sometimes|required|array|min:1',
             'dates.*.departure_date' => 'required_with:dates|date',
 
-            // These fields may remain empty in drafts.
+            // Optional in drafts.
             'dates.*.airline_name' => 'nullable|string|max:255',
             'dates.*.flight_number' => 'nullable|string|max:50',
             'dates.*.fare' => 'nullable|numeric|min:0',
@@ -90,17 +90,20 @@ class AdminGroupFareController extends Controller
         ]);
 
         $dates = $validated['dates'] ?? [];
+        $status = $validated['status'] ?? 'draft';
 
         $this->validateSeatCapacity($dates);
 
+        $firstDate = $dates[0] ?? [];
+
+        $departureDate = $firstDate['departure_date']
+            ?? $validated['departure_date']
+            ?? null;
+
         $this->validateReturnDate(
             $validated['return_date'] ?? null,
-            $dates[0]['departure_date']
-                ?? $validated['departure_date']
-                ?? null
+            $departureDate
         );
-
-        $status = $validated['status'] ?? 'draft';
 
         // Incomplete offers can only be saved as drafts.
         $this->validatePublishableData(
@@ -109,7 +112,11 @@ class AdminGroupFareController extends Controller
             $validated
         );
 
-        $offer = DB::transaction(function () use ($validated, $dates) {
+        $offer = DB::transaction(function () use (
+            $validated,
+            $dates,
+            $status
+        ) {
             $firstDate = $dates[0] ?? [];
 
             $offer = GroupFareOffer::create([
@@ -121,14 +128,15 @@ class AdminGroupFareController extends Controller
                 'terms_conditions' => $validated['terms_conditions'] ?? null,
 
                 'return_date' => $validated['return_date'] ?? null,
-                'status' => $validated['status'] ?? 'draft',
+                'status' => $status,
 
                 'airline_name' => $firstDate['airline_name']
                     ?? $validated['airline_name']
                     ?? null,
 
                 'departure_date' => $firstDate['departure_date']
-                    ?? $validated['departure_date'],
+                    ?? $validated['departure_date']
+                    ?? null,
 
                 'fare' => $firstDate['fare']
                     ?? $validated['fare']
@@ -138,6 +146,7 @@ class AdminGroupFareController extends Controller
                     ?? $validated['currency']
                     ?? 'BDT',
 
+                // Parent inventory columns remain non-nullable.
                 'total_seats' => $firstDate['total_seats']
                     ?? $validated['total_seats']
                     ?? 0,
@@ -236,20 +245,9 @@ class AdminGroupFareController extends Controller
             'dates.*.is_active' => 'sometimes|boolean',
         ]);
 
-        $totalSeats = $validated['total_seats'] ?? $offer->total_seats;
-        $availableSeats = $validated['available_seats'] ?? $offer->available_seats;
-
-        if ($availableSeats > $totalSeats) {
-            throw ValidationException::withMessages([
-                'available_seats' =>
-                    'Available seats cannot exceed total seats.',
-            ]);
-        }
-
         $dates = $validated['dates'] ?? [];
 
-        $this->validateSeatCapacity($dates);
-
+        // Verify that submitted date IDs belong to this offer.
         foreach ($dates as $index => $date) {
             if (!empty($date['id'])) {
                 $belongsToOffer = GroupFareOfferDate::where('id', $date['id'])
@@ -265,91 +263,101 @@ class AdminGroupFareController extends Controller
             }
         }
 
-        $departureDate = $validated['departure_date']
-            ?? $offer->departure_date?->format('Y-m-d');
+        // Build the complete resulting date list.
+        $effectiveDates = $this->buildEffectiveDates(
+            $offer,
+            $dates
+        );
 
-        if (!empty($dates)) {
-            $departureDate = $dates[0]['departure_date'];
-        }
+        $this->validateSeatCapacity($effectiveDates);
+
+        // Determine the earliest date for return-date validation.
+        $departureDate = $effectiveDates[0]['departure_date']
+            ?? $validated['departure_date']
+            ?? $this->formatDate($offer->departure_date);
 
         $returnDate = array_key_exists('return_date', $validated)
             ? $validated['return_date']
-            : $offer->return_date?->format('Y-m-d');
+            : $this->formatDate($offer->return_date);
 
         $this->validateReturnDate($returnDate, $departureDate);
 
-        // Check the complete resulting offer before publishing.
-        $effectiveDates = $this->buildEffectiveDates($offer, $dates);
-
+        // Calculate the effective legacy fields.
         $effectiveLegacy = [
             'airline_name' => $validated['airline_name']
                 ?? $offer->airline_name,
+
             'departure_date' => $validated['departure_date']
-                ?? $offer->departure_date?->format('Y-m-d'),
+                ?? $this->formatDate($offer->departure_date),
+
             'fare' => array_key_exists('fare', $validated)
                 ? $validated['fare']
                 : $offer->fare,
+
             'currency' => $validated['currency']
                 ?? $offer->currency,
+
             'total_seats' => $validated['total_seats']
                 ?? $offer->total_seats,
+
             'available_seats' => $validated['available_seats']
                 ?? $offer->available_seats,
         ];
 
+        // If date-wise rows exist, use the earliest row as parent data.
+        if (!empty($effectiveDates)) {
+            $firstDate = $effectiveDates[0];
+
+            $effectiveLegacy = [
+                'airline_name' => $firstDate['airline_name'] ?? null,
+                'departure_date' => $firstDate['departure_date'] ?? null,
+                'fare' => $firstDate['fare'] ?? null,
+                'currency' => $firstDate['currency'] ?? 'BDT',
+                'total_seats' => $firstDate['total_seats'] ?? 0,
+                'available_seats' => $firstDate['available_seats'] ?? 0,
+            ];
+        }
+
+        $targetStatus = $validated['status'] ?? $offer->status;
+
+        // Check the complete resulting offer before publishing.
         $this->validatePublishableData(
-            $validated['status'] ?? $offer->status,
+            $targetStatus,
             $effectiveDates,
             $effectiveLegacy
         );
 
-        DB::transaction(function () use ($offer, $validated) {
+        DB::transaction(function () use (
+            $offer,
+            $validated,
+            $effectiveDates
+        ) {
             $offerData = collect($validated)
                 ->except('dates')
                 ->all();
 
             if (isset($offerData['origin'])) {
-                $offerData['origin'] = strtoupper(trim($offerData['origin']));
+                $offerData['origin'] = strtoupper(
+                    trim($offerData['origin'])
+                );
             }
 
             if (isset($offerData['destination'])) {
-                $offerData['destination'] = strtoupper(trim($offerData['destination']));
+                $offerData['destination'] = strtoupper(
+                    trim($offerData['destination'])
+                );
             }
 
             if (
                 array_key_exists('airline_name', $offerData) &&
                 $offerData['airline_name'] !== null
             ) {
-                $offerData['airline_name'] = trim($offerData['airline_name']);
+                $offerData['airline_name'] = trim(
+                    $offerData['airline_name']
+                );
             }
 
-            // Keep parent fields synchronized with the first date.
-            if (!empty($validated['dates'])) {
-                $firstDate = $validated['dates'][0];
-
-                $offerData['airline_name'] =
-                    $firstDate['airline_name'] ?? null;
-
-                $offerData['departure_date'] =
-                    $firstDate['departure_date'];
-
-                $offerData['fare'] =
-                    $firstDate['fare'] ?? null;
-
-                $offerData['currency'] =
-                    $firstDate['currency'] ?? 'BDT';
-
-                $offerData['total_seats'] =
-                    $firstDate['total_seats'] ?? 0;
-
-                $offerData['available_seats'] =
-                    $firstDate['available_seats'] ?? 0;
-            }
-
-            if (!empty($offerData)) {
-                $offer->update($offerData);
-            }
-
+            // Save submitted date rows without deleting omitted rows.
             foreach (($validated['dates'] ?? []) as $date) {
                 $dateId = $date['id'] ?? null;
 
@@ -367,6 +375,37 @@ class AdminGroupFareController extends Controller
                     );
                 }
             }
+
+            /*
+             * Synchronize parent data from the effective earliest
+             * date row. This avoids replacing saved information
+             * with null or zero during partial edits.
+             */
+            if (!empty($effectiveDates)) {
+                $firstDate = $effectiveDates[0];
+
+                $offerData['airline_name'] =
+                    $firstDate['airline_name'] ?? null;
+
+                $offerData['departure_date'] =
+                    $firstDate['departure_date'] ?? null;
+
+                $offerData['fare'] =
+                    $firstDate['fare'] ?? null;
+
+                $offerData['currency'] =
+                    $firstDate['currency'] ?? 'BDT';
+
+                $offerData['total_seats'] =
+                    $firstDate['total_seats'] ?? 0;
+
+                $offerData['available_seats'] =
+                    $firstDate['available_seats'] ?? 0;
+            }
+
+            if (!empty($offerData)) {
+                $offer->update($offerData);
+            }
         });
 
         return response()->json([
@@ -377,8 +416,7 @@ class AdminGroupFareController extends Controller
     }
 
     /**
-     * Build the resulting date rows after applying submitted changes.
-     * Used to verify that an offer is complete before publishing.
+     * Build the complete resulting date rows after applying changes.
      */
     private function buildEffectiveDates(
         GroupFareOffer $offer,
@@ -387,7 +425,9 @@ class AdminGroupFareController extends Controller
         $currentDates = $offer->dates->map(function ($date) {
             return [
                 'id' => $date->id,
-                'departure_date' => $date->departure_date?->format('Y-m-d'),
+                'departure_date' => $this->formatDate(
+                    $date->departure_date
+                ),
                 'airline_name' => $date->airline_name,
                 'flight_number' => $date->flight_number,
                 'fare' => $date->fare,
@@ -417,6 +457,14 @@ class AdminGroupFareController extends Controller
                 $currentDates[] = $submitted;
             }
         }
+
+        // Keep the parent offer synchronized with the earliest date.
+        usort($currentDates, function ($a, $b) {
+            return strcmp(
+                $a['departure_date'] ?? '',
+                $b['departure_date'] ?? ''
+            );
+        });
 
         return $currentDates;
     }
@@ -471,6 +519,7 @@ class AdminGroupFareController extends Controller
             return;
         }
 
+        // Legacy single-fare offer validation.
         $requiredLegacyFields = [
             'airline_name',
             'departure_date',
@@ -502,14 +551,23 @@ class AdminGroupFareController extends Controller
     }
 
     /**
-     * Validate seat capacity without requiring seat information in drafts.
+     * Validate seat capacity.
+     *
+     * Missing inventory is allowed in drafts.
+     * Capacity is checked whenever both values are available.
      */
     private function validateSeatCapacity(array $dates): void
     {
         foreach ($dates as $index => $date) {
+            $total = $date['total_seats'] ?? null;
+            $available = $date['available_seats'] ?? null;
+
             if (
-                isset($date['total_seats'], $date['available_seats']) &&
-                $date['available_seats'] > $date['total_seats']
+                $total !== null &&
+                $total !== '' &&
+                $available !== null &&
+                $available !== '' &&
+                $available > $total
             ) {
                 throw ValidationException::withMessages([
                     "dates.$index.available_seats" =>
@@ -536,6 +594,22 @@ class AdminGroupFareController extends Controller
                     'Return date cannot be before departure date.',
             ]);
         }
+    }
+
+    /**
+     * Safely format a date value.
+     */
+    private function formatDate($value): ?string
+    {
+        if (!$value) {
+            return null;
+        }
+
+        if ($value instanceof \DateTimeInterface) {
+            return $value->format('Y-m-d');
+        }
+
+        return date('Y-m-d', strtotime((string) $value));
     }
 
     /**
