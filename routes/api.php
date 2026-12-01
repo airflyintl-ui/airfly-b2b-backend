@@ -136,31 +136,53 @@ Route::middleware(['auth:admin', 'admin.only'])->group(function () {
         AdminBookingController::class,
         'reject'
     ]);
-  // ADMIN GROUP FARE REQUEST MANAGEMENT
-Route::get('/admin/group-fare-requests', [
-    AdminGroupFareRequestController::class,
-    'index'
-]);
+ 
+    // ADMIN GROUP FARE REQUEST MANAGEMENT
 
-Route::get('/admin/group-fare-requests/{id}/document/preview', [
-    AdminGroupFareRequestController::class,
-    'documentPreview'
-]);
+    Route::get('/admin/group-fare-requests', [
+        AdminGroupFareRequestController::class,
+        'index'
+    ]);
 
-Route::get('/admin/group-fare-requests/{id}/document/download', [
-    AdminGroupFareRequestController::class,
-    'documentDownload'
-]);
+    // Legacy single-document routes
+    Route::get('/admin/group-fare-requests/{id}/document/preview', [
+        AdminGroupFareRequestController::class,
+        'documentPreview'
+    ]);
 
-Route::get('/admin/group-fare-requests/{id}', [
-    AdminGroupFareRequestController::class,
-    'show'
-]);
+    Route::get('/admin/group-fare-requests/{id}/document/download', [
+        AdminGroupFareRequestController::class,
+        'documentDownload'
+    ]);
 
-Route::put('/admin/group-fare-requests/{id}', [
-    AdminGroupFareRequestController::class,
-    'update'
-]);
+    // Multiple-document preview and download routes
+    Route::get(
+        '/admin/group-fare-requests/{id}/documents/{documentId}/preview',
+        [
+            AdminGroupFareRequestController::class,
+            'multipleDocumentPreview'
+        ]
+    );
+
+    Route::get(
+        '/admin/group-fare-requests/{id}/documents/{documentId}/download',
+        [
+            AdminGroupFareRequestController::class,
+            'multipleDocumentDownload'
+        ]
+    );
+
+    // Keep generic ID routes after specific document routes
+    Route::get('/admin/group-fare-requests/{id}', [
+        AdminGroupFareRequestController::class,
+        'show'
+    ]);
+
+    Route::put('/admin/group-fare-requests/{id}', [
+        AdminGroupFareRequestController::class,
+        'update'
+    ]);
+
 
     // ADMIN GROUP FARE MANAGEMENT
     Route::get('/admin/group-fares', [AdminGroupFareController::class, 'index']);
