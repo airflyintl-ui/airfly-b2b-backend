@@ -47,11 +47,11 @@ class AdminGroupFareController extends Controller
 
             // Legacy single-fare support.
             'airline_name' => 'required_without:dates|nullable|string|max:255',
-            'departure_date' => 'required_without:dates|nullable|date',
+            'departure_date' => 'required_without:dates|date',
             'fare' => 'required_without:dates|nullable|numeric|min:0',
-            'currency' => 'required_without:dates|nullable|string|max:10',
-            'total_seats' => 'required_without:dates|nullable|integer|min:0',
-            'available_seats' => 'required_without:dates|nullable|integer|min:0',
+            'currency' => 'required_without:dates|string|max:10',
+            'total_seats' => 'required_without:dates|integer|min:0',
+            'available_seats' => 'required_without:dates|integer|min:0',
 
             'return_date' => 'nullable|date',
 
@@ -64,7 +64,7 @@ class AdminGroupFareController extends Controller
             'dates' => 'sometimes|required|array|min:1',
             'dates.*.departure_date' => 'required_with:dates|date',
 
-            // These fields can remain empty in a draft.
+            // These fields may remain empty in drafts.
             'dates.*.airline_name' => 'nullable|string|max:255',
             'dates.*.flight_number' => 'nullable|string|max:50',
             'dates.*.fare' => 'nullable|numeric|min:0',
@@ -95,7 +95,18 @@ class AdminGroupFareController extends Controller
 
         $this->validateReturnDate(
             $validated['return_date'] ?? null,
-            $dates[0]['departure_date'] ?? $validated['departure_date'] ?? null
+            $dates[0]['departure_date']
+                ?? $validated['departure_date']
+                ?? null
+        );
+
+        $status = $validated['status'] ?? 'draft';
+
+        // Incomplete offers can only be saved as drafts.
+        $this->validatePublishableData(
+            $status,
+            $dates,
+            $validated
         );
 
         $offer = DB::transaction(function () use ($validated, $dates) {
@@ -112,14 +123,12 @@ class AdminGroupFareController extends Controller
                 'return_date' => $validated['return_date'] ?? null,
                 'status' => $validated['status'] ?? 'draft',
 
-                // Parent legacy fields remain compatible.
                 'airline_name' => $firstDate['airline_name']
                     ?? $validated['airline_name']
                     ?? null,
 
                 'departure_date' => $firstDate['departure_date']
-                    ?? $validated['departure_date']
-                    ?? null,
+                    ?? $validated['departure_date'],
 
                 'fare' => $firstDate['fare']
                     ?? $validated['fare']
@@ -172,7 +181,7 @@ class AdminGroupFareController extends Controller
      */
     public function update(Request $request, $id)
     {
-        $offer = GroupFareOffer::findOrFail($id);
+        $offer = GroupFareOffer::with('dates')->findOrFail($id);
 
         $validated = $request->validate([
             'origin' => 'sometimes|required|string|max:10',
@@ -184,10 +193,10 @@ class AdminGroupFareController extends Controller
             'return_date' => 'sometimes|nullable|date',
 
             // Legacy fields.
-            'airline_name' => 'sometimes|required|nullable|string|max:255',
-            'departure_date' => 'sometimes|required|nullable|date',
-            'fare' => 'sometimes|required|nullable|numeric|min:0',
-            'currency' => 'sometimes|required|nullable|string|max:10',
+            'airline_name' => 'sometimes|nullable|string|max:255',
+            'departure_date' => 'sometimes|required|date',
+            'fare' => 'sometimes|nullable|numeric|min:0',
+            'currency' => 'sometimes|required|string|max:10',
             'total_seats' => 'sometimes|required|integer|min:0',
             'available_seats' => 'sometimes|required|integer|min:0',
 
@@ -263,10 +272,36 @@ class AdminGroupFareController extends Controller
             $departureDate = $dates[0]['departure_date'];
         }
 
-        $returnDate = $validated['return_date']
-            ?? $offer->return_date?->format('Y-m-d');
+        $returnDate = array_key_exists('return_date', $validated)
+            ? $validated['return_date']
+            : $offer->return_date?->format('Y-m-d');
 
         $this->validateReturnDate($returnDate, $departureDate);
+
+        // Check the complete resulting offer before publishing.
+        $effectiveDates = $this->buildEffectiveDates($offer, $dates);
+
+        $effectiveLegacy = [
+            'airline_name' => $validated['airline_name']
+                ?? $offer->airline_name,
+            'departure_date' => $validated['departure_date']
+                ?? $offer->departure_date?->format('Y-m-d'),
+            'fare' => array_key_exists('fare', $validated)
+                ? $validated['fare']
+                : $offer->fare,
+            'currency' => $validated['currency']
+                ?? $offer->currency,
+            'total_seats' => $validated['total_seats']
+                ?? $offer->total_seats,
+            'available_seats' => $validated['available_seats']
+                ?? $offer->available_seats,
+        ];
+
+        $this->validatePublishableData(
+            $validated['status'] ?? $offer->status,
+            $effectiveDates,
+            $effectiveLegacy
+        );
 
         DB::transaction(function () use ($offer, $validated) {
             $offerData = collect($validated)
@@ -281,7 +316,10 @@ class AdminGroupFareController extends Controller
                 $offerData['destination'] = strtoupper(trim($offerData['destination']));
             }
 
-            if (isset($offerData['airline_name'])) {
+            if (
+                array_key_exists('airline_name', $offerData) &&
+                $offerData['airline_name'] !== null
+            ) {
                 $offerData['airline_name'] = trim($offerData['airline_name']);
             }
 
@@ -316,11 +354,7 @@ class AdminGroupFareController extends Controller
                 $dateId = $date['id'] ?? null;
 
                 if ($dateId) {
-                    // Update only supplied fields.
-                    $dateData = $this->prepareDateData(
-                        $date,
-                        true
-                    );
+                    $dateData = $this->prepareDateData($date, true);
 
                     if (!empty($dateData)) {
                         $offer->dates()
@@ -340,6 +374,131 @@ class AdminGroupFareController extends Controller
             'message' => 'Group Fare Offer Updated Successfully',
             'offer' => $offer->fresh()->load('dates'),
         ]);
+    }
+
+    /**
+     * Build the resulting date rows after applying submitted changes.
+     * Used to verify that an offer is complete before publishing.
+     */
+    private function buildEffectiveDates(
+        GroupFareOffer $offer,
+        array $submittedDates
+    ): array {
+        $currentDates = $offer->dates->map(function ($date) {
+            return [
+                'id' => $date->id,
+                'departure_date' => $date->departure_date?->format('Y-m-d'),
+                'airline_name' => $date->airline_name,
+                'flight_number' => $date->flight_number,
+                'fare' => $date->fare,
+                'currency' => $date->currency,
+                'flight_type' => $date->flight_type,
+                'connection_type' => $date->connection_type,
+                'total_seats' => $date->total_seats,
+                'available_seats' => $date->available_seats,
+            ];
+        })->values()->all();
+
+        foreach ($submittedDates as $submitted) {
+            $id = $submitted['id'] ?? null;
+
+            if ($id) {
+                foreach ($currentDates as $index => $current) {
+                    if ((int) $current['id'] === (int) $id) {
+                        $currentDates[$index] = array_replace(
+                            $current,
+                            $submitted
+                        );
+
+                        break;
+                    }
+                }
+            } else {
+                $currentDates[] = $submitted;
+            }
+        }
+
+        return $currentDates;
+    }
+
+    /**
+     * Prevent incomplete offers from being published.
+     */
+    private function validatePublishableData(
+        string $status,
+        array $dates,
+        array $legacy
+    ): void {
+        if ($status !== 'published') {
+            return;
+        }
+
+        if (!empty($dates)) {
+            $requiredFields = [
+                'departure_date',
+                'airline_name',
+                'flight_number',
+                'fare',
+                'currency',
+                'flight_type',
+                'connection_type',
+                'total_seats',
+                'available_seats',
+            ];
+
+            foreach ($dates as $index => $date) {
+                foreach ($requiredFields as $field) {
+                    if (
+                        !array_key_exists($field, $date) ||
+                        $date[$field] === null ||
+                        $date[$field] === ''
+                    ) {
+                        throw ValidationException::withMessages([
+                            "dates.$index.$field" =>
+                                'Please complete this field before publishing the offer.',
+                        ]);
+                    }
+                }
+
+                if ($date['available_seats'] > $date['total_seats']) {
+                    throw ValidationException::withMessages([
+                        "dates.$index.available_seats" =>
+                            'Available seats cannot exceed total seats.',
+                    ]);
+                }
+            }
+
+            return;
+        }
+
+        $requiredLegacyFields = [
+            'airline_name',
+            'departure_date',
+            'fare',
+            'currency',
+            'total_seats',
+            'available_seats',
+        ];
+
+        foreach ($requiredLegacyFields as $field) {
+            if (
+                !array_key_exists($field, $legacy) ||
+                $legacy[$field] === null ||
+                $legacy[$field] === ''
+            ) {
+                throw ValidationException::withMessages([
+                    $field =>
+                        'Please complete this field before publishing the offer.',
+                ]);
+            }
+        }
+
+        if ($legacy['available_seats'] > $legacy['total_seats']) {
+            throw ValidationException::withMessages([
+                'available_seats' =>
+                    'Available seats cannot exceed total seats.',
+            ]);
+        }
     }
 
     /**
@@ -382,38 +541,38 @@ class AdminGroupFareController extends Controller
     /**
      * Prepare date-wise data.
      *
-     * For new rows, missing optional fields receive safe defaults.
-     * For existing rows, only submitted fields are updated.
+     * New draft rows can have incomplete optional fields.
+     * Existing rows update only the fields submitted.
      */
     private function prepareDateData(
         array $date,
         bool $partial = false
     ): array {
         $fields = [
-            'departure_date' => 'departure_date',
-            'airline_name' => 'airline_name',
-            'flight_number' => 'flight_number',
-            'fare' => 'fare',
-            'currency' => 'currency',
-            'flight_type' => 'flight_type',
-            'transit_hours' => 'transit_hours',
-            'transit_minutes' => 'transit_minutes',
-            'connection_type' => 'connection_type',
-            'stops' => 'stops',
-            'total_seats' => 'total_seats',
-            'available_seats' => 'available_seats',
-            'is_active' => 'is_active',
+            'departure_date',
+            'airline_name',
+            'flight_number',
+            'fare',
+            'currency',
+            'flight_type',
+            'transit_hours',
+            'transit_minutes',
+            'connection_type',
+            'stops',
+            'total_seats',
+            'available_seats',
+            'is_active',
         ];
 
         $data = [];
 
-        foreach ($fields as $input => $column) {
-            if ($partial && !array_key_exists($input, $date)) {
+        foreach ($fields as $field) {
+            if ($partial && !array_key_exists($field, $date)) {
                 continue;
             }
 
-            if (array_key_exists($input, $date)) {
-                $data[$column] = $date[$input];
+            if (array_key_exists($field, $date)) {
+                $data[$field] = $date[$field];
             }
         }
 
@@ -442,19 +601,22 @@ class AdminGroupFareController extends Controller
 
             $data['is_active'] = $date['is_active'] ?? true;
         } else {
-            if (isset($data['airline_name'])) {
+            if (array_key_exists('airline_name', $data)) {
                 $data['airline_name'] = $data['airline_name'] !== null
                     ? trim($data['airline_name'])
                     : null;
             }
 
-            if (isset($data['flight_number'])) {
+            if (array_key_exists('flight_number', $data)) {
                 $data['flight_number'] = $data['flight_number'] !== null
                     ? strtoupper(trim($data['flight_number']))
                     : null;
             }
 
-            if (isset($data['currency']) && $data['currency'] !== null) {
+            if (
+                isset($data['currency']) &&
+                $data['currency'] !== null
+            ) {
                 $data['currency'] = strtoupper($data['currency']);
             }
         }
