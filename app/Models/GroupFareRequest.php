@@ -5,6 +5,7 @@ namespace App\Models;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\HasMany;
 
 class GroupFareRequest extends Model
 {
@@ -74,6 +75,17 @@ class GroupFareRequest extends Model
         return $this->belongsTo(
             Agent::class,
             'agent_id'
+        );
+    }
+
+    /**
+     * Documents uploaded with this group fare request.
+     */
+    public function documents(): HasMany
+    {
+        return $this->hasMany(
+            GroupFareRequestDocument::class,
+            'group_fare_request_id'
         );
     }
 }
