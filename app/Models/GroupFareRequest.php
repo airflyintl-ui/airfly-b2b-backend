@@ -17,9 +17,12 @@ class GroupFareRequest extends Model
         'group_fare_offer_date_id',
         'agent_id',
         'passenger_count',
-        'contact_name',
-        'contact_phone',
+
+        // Contact information
+        'contact_person',
+        'contact_number',
         'contact_email',
+
         'document_path',
         'status',
         'admin_note',
