@@ -21,8 +21,6 @@ return new class extends Migration
             $table->unsignedBigInteger('file_size');
 
             $table->timestamps();
-
-            $table->index('group_fare_request_id');
         });
     }
 
