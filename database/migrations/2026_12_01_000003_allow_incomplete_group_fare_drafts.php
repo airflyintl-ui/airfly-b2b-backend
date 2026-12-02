@@ -2,7 +2,6 @@
 
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Support\Facades\DB;
-use RuntimeException;
 
 return new class extends Migration
 {
@@ -31,6 +30,9 @@ return new class extends Migration
 
     public function up(): void
     {
+        // Verify every column exists before changing anything.
+        $this->validateColumnsExist();
+
         foreach ($this->nullableColumns as $table => $columns) {
             foreach ($columns as $column) {
                 $this->changeColumnNullability(
@@ -44,7 +46,7 @@ return new class extends Migration
 
     public function down(): void
     {
-        // Check all columns first, before changing any column.
+        // Check every column first, before changing any column.
         foreach ($this->nullableColumns as $table => $columns) {
             foreach ($columns as $column) {
                 $hasNullValues = DB::table($table)
@@ -52,7 +54,7 @@ return new class extends Migration
                     ->exists();
 
                 if ($hasNullValues) {
-                    throw new RuntimeException(
+                    throw new \RuntimeException(
                         "Cannot rollback: {$table}.{$column} contains NULL values."
                     );
                 }
@@ -72,8 +74,35 @@ return new class extends Migration
     }
 
     /**
-     * Preserve the existing database column type and default
-     * while changing only its NULL / NOT NULL property.
+     * Verify all required columns exist before migration changes.
+     */
+    private function validateColumnsExist(): void
+    {
+        foreach ($this->nullableColumns as $table => $columns) {
+            foreach ($columns as $column) {
+                $exists = DB::selectOne(
+                    '
+                    SELECT COLUMN_NAME
+                    FROM information_schema.COLUMNS
+                    WHERE TABLE_SCHEMA = DATABASE()
+                      AND TABLE_NAME = ?
+                      AND COLUMN_NAME = ?
+                    ',
+                    [$table, $column]
+                );
+
+                if (!$exists) {
+                    throw new \RuntimeException(
+                        "Column {$table}.{$column} was not found."
+                    );
+                }
+            }
+        }
+    }
+
+    /**
+     * Preserve the existing database column definition
+     * while changing only NULL / NOT NULL.
      */
     private function changeColumnNullability(
         string $table,
@@ -84,7 +113,6 @@ return new class extends Migration
             '
             SELECT
                 COLUMN_TYPE,
-                IS_NULLABLE,
                 COLUMN_DEFAULT,
                 EXTRA,
                 COLUMN_COMMENT,
@@ -99,7 +127,7 @@ return new class extends Migration
         );
 
         if (!$metadata) {
-            throw new RuntimeException(
+            throw new \RuntimeException(
                 "Column {$table}.{$column} was not found."
             );
         }
@@ -117,8 +145,11 @@ return new class extends Migration
                 $metadata->COLLATION_NAME;
         }
 
-        $nullDefinition = $nullable ? 'NULL' : 'NOT NULL';
+        $nullDefinition = $nullable
+            ? 'NULL'
+            : 'NOT NULL';
 
+        // Preserve the existing default value.
         $defaultDefinition = '';
 
         if ($metadata->COLUMN_DEFAULT !== null) {
@@ -128,7 +159,7 @@ return new class extends Migration
                 $defaultDefinition = ' DEFAULT ' . $default;
             } elseif (
                 preg_match(
-                    '/^(CURRENT_TIMESTAMP(?:\(\d+\))?|NULL)$/i',
+                    '/^(CURRENT_TIMESTAMP(?:\(\d+\))?)$/i',
                     $default
                 )
             ) {
@@ -140,6 +171,7 @@ return new class extends Migration
             }
         }
 
+        // Preserve the column comment.
         $commentDefinition = '';
 
         if ($metadata->COLUMN_COMMENT !== '') {
@@ -150,7 +182,20 @@ return new class extends Migration
             $commentDefinition = ' COMMENT ' . $comment;
         }
 
+        /*
+         * DEFAULT_GENERATED is MySQL metadata, not an ALTER
+         * TABLE attribute. Remove it, but preserve other EXTRA
+         * attributes such as ON UPDATE CURRENT_TIMESTAMP.
+         */
         $extra = trim($metadata->EXTRA ?? '');
+
+        $extra = preg_replace(
+            '/\bDEFAULT_GENERATED\b/i',
+            '',
+            $extra
+        );
+
+        $extra = trim(preg_replace('/\s+/', ' ', $extra));
 
         $extraDefinition = $extra !== ''
             ? ' ' . $extra
