@@ -263,13 +263,14 @@ class AdminGroupFareRequestController extends Controller
 
                     // Date-wise request: lock selected departure date.
                     $offerDate = GroupFareOfferDate::where(
-                        'id',
-                        $groupRequest->group_fare_offer_date_id
-                    )
-                        ->where('group_fare_offer_id', $offer->id)
-                        ->lockForUpdate()
-                        ->first();
-
+    'id',
+    $groupRequest->group_fare_offer_date_id
+)
+    ->where('group_fare_offer_id', $offer->id)
+    ->where('is_active', true)
+    ->whereDate('departure_date', '>=', now()->toDateString())
+    ->lockForUpdate()
+    ->first();
                     if (
                         !$offerDate ||
                         !$offerDate->is_active ||
@@ -292,8 +293,10 @@ class AdminGroupFareRequestController extends Controller
 
                     // Legacy request: use parent offer inventory.
                     if (
-                        (int) $offer->available_seats < $passengerCount
-                    ) {
+    !$offer->departure_date ||
+    $offer->departure_date->toDateString() < now()->toDateString() ||
+    (int) $offer->available_seats < $passengerCount
+) {
                         return response()->json([
                             'success' => false,
                             'message' => 'Offer seats are insufficient.',
