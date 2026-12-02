@@ -22,6 +22,7 @@ class AdminGroupFareRequestController extends Controller
             'offer',
             'offerDate',
             'agent',
+            'passengers',
             'documents',
         ])
             ->latest()
@@ -42,6 +43,7 @@ class AdminGroupFareRequestController extends Controller
             'offer',
             'offerDate',
             'agent',
+            'passengers',
             'documents',
         ])->findOrFail($id);
 
@@ -127,16 +129,15 @@ class AdminGroupFareRequestController extends Controller
     }
 
     /**
-     * Validate a multiple-upload document path.
+     * Validate a stored document path.
      */
-    private function getValidMultipleDocumentPath(
-        GroupFareRequestDocument $document
-    ): string {
-        $path = $document->document_path;
-
+    private function validateDocumentPath(?string $path): string
+    {
         abort_if(
             empty($path) ||
-            !str_starts_with($path, 'group-fare-documents/'),
+            !str_starts_with($path, 'group-fare-documents/') ||
+            str_contains($path, '..') ||
+            str_contains($path, '\\'),
             404,
             'Invalid document path.'
         );
@@ -148,6 +149,24 @@ class AdminGroupFareRequestController extends Controller
         );
 
         return $path;
+    }
+
+    /**
+     * Validate a multiple-upload document path.
+     */
+    private function getValidMultipleDocumentPath(
+        GroupFareRequestDocument $document
+    ): string {
+        return $this->validateDocumentPath($document->document_path);
+    }
+
+    /**
+     * Validate the legacy stored document path.
+     */
+    private function getValidDocumentPath(
+        GroupFareRequest $groupRequest
+    ): string {
+        return $this->validateDocumentPath($groupRequest->document_path);
     }
 
     /**
@@ -183,30 +202,6 @@ class AdminGroupFareRequestController extends Controller
     }
 
     /**
-     * Validate the legacy stored document path.
-     */
-    private function getValidDocumentPath(
-        GroupFareRequest $groupRequest
-    ): string {
-        $path = $groupRequest->document_path;
-
-        abort_if(
-            empty($path) ||
-            !str_starts_with($path, 'group-fare-documents/'),
-            404,
-            'No uploaded document found.'
-        );
-
-        abort_unless(
-            Storage::exists($path),
-            404,
-            'Uploaded document not found.'
-        );
-
-        return $path;
-    }
-
-    /**
      * Admin: Approve or Reject Request
      */
     public function update(Request $request, $id)
@@ -216,6 +211,7 @@ class AdminGroupFareRequestController extends Controller
                 'required',
                 Rule::in(['approved', 'rejected']),
             ],
+
             'admin_note' => [
                 'nullable',
                 'string',
@@ -228,20 +224,21 @@ class AdminGroupFareRequestController extends Controller
 
         return DB::transaction(function () use ($validated, $id) {
 
-            // Lock the request to prevent duplicate processing.
+            // Lock request to prevent duplicate processing.
             $groupRequest = GroupFareRequest::lockForUpdate()
                 ->findOrFail($id);
 
             if ($groupRequest->status !== 'pending') {
                 return response()->json([
                     'success' => false,
-                    'message' => 'This request has already been processed.',
+                    'message' =>
+                        'This request has already been processed.',
                 ], 422);
             }
 
             if ($validated['status'] === 'approved') {
 
-                // Lock the parent offer.
+                // Lock parent offer.
                 $offer = $groupRequest->offer()
                     ->lockForUpdate()
                     ->first();
@@ -253,9 +250,18 @@ class AdminGroupFareRequestController extends Controller
                     ], 422);
                 }
 
+                $passengerCount = (int) $groupRequest->passenger_count;
+
+                if ($passengerCount < 1) {
+                    return response()->json([
+                        'success' => false,
+                        'message' => 'Invalid passenger count.',
+                    ], 422);
+                }
+
                 if ($groupRequest->group_fare_offer_date_id) {
 
-                    // Date-wise request: use the selected date's seats.
+                    // Date-wise request: lock selected departure date.
                     $offerDate = GroupFareOfferDate::where(
                         'id',
                         $groupRequest->group_fare_offer_date_id
@@ -267,8 +273,7 @@ class AdminGroupFareRequestController extends Controller
                     if (
                         !$offerDate ||
                         !$offerDate->is_active ||
-                        $offerDate->available_seats <
-                            $groupRequest->passenger_count
+                        (int) $offerDate->available_seats < $passengerCount
                     ) {
                         return response()->json([
                             'success' => false,
@@ -280,15 +285,14 @@ class AdminGroupFareRequestController extends Controller
                     // Reduce seats only from the selected date.
                     $offerDate->decrement(
                         'available_seats',
-                        $groupRequest->passenger_count
+                        $passengerCount
                     );
 
                 } else {
 
-                    // Legacy request: use the parent offer's seats.
+                    // Legacy request: use parent offer inventory.
                     if (
-                        $offer->available_seats <
-                        $groupRequest->passenger_count
+                        (int) $offer->available_seats < $passengerCount
                     ) {
                         return response()->json([
                             'success' => false,
@@ -298,27 +302,33 @@ class AdminGroupFareRequestController extends Controller
 
                     $offer->decrement(
                         'available_seats',
-                        $groupRequest->passenger_count
+                        $passengerCount
                     );
                 }
             }
 
-            // Update request status and admin note.
+            // Save final request status and admin note.
             $groupRequest->status = $validated['status'];
             $groupRequest->admin_note = $validated['admin_note'] ?? null;
             $groupRequest->save();
 
+            // Return updated request with passengers and documents.
+            $updatedRequest = $groupRequest->fresh([
+                'offer',
+                'offerDate',
+                'agent',
+                'passengers',
+                'documents',
+            ]);
+
             return response()->json([
                 'success' => true,
                 'message' => 'Group Fare Request ' .
-                    ucfirst($validated['status']) . ' Successfully',
-                'request' => $groupRequest->fresh([
-                    'offer',
-                    'offerDate',
-                    'agent',
-                    'documents',
-                ]),
+                    ucfirst($validated['status']) .
+                    ' Successfully',
+                'request' => $updatedRequest,
             ]);
-        });
+
+        }, 3);
     }
 }
