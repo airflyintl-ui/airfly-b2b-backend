@@ -24,11 +24,14 @@ class GroupFareRequest extends Model
         'contact_number',
         'contact_email',
 
+        // Legacy single document support
         'document_path',
+
+        // Request status
         'status',
         'admin_note',
 
-        // Request-time snapshot
+        // Request-time flight and fare snapshots
         'departure_date_snapshot',
         'airline_name_snapshot',
         'flight_number_snapshot',
@@ -44,16 +47,25 @@ class GroupFareRequest extends Model
     ];
 
     protected $casts = [
+        'group_fare_offer_id' => 'integer',
+        'group_fare_offer_date_id' => 'integer',
+        'agent_id' => 'integer',
         'passenger_count' => 'integer',
+
         'departure_date_snapshot' => 'date',
         'fare_snapshot' => 'decimal:2',
+
         'transit_hours_snapshot' => 'integer',
         'transit_minutes_snapshot' => 'integer',
         'stops_snapshot' => 'integer',
+
         'total_seats_snapshot' => 'integer',
         'available_seats_snapshot' => 'integer',
     ];
 
+    /**
+     * Parent Group Fare Offer.
+     */
     public function offer(): BelongsTo
     {
         return $this->belongsTo(
@@ -62,6 +74,9 @@ class GroupFareRequest extends Model
         );
     }
 
+    /**
+     * Selected departure date.
+     */
     public function offerDate(): BelongsTo
     {
         return $this->belongsTo(
@@ -70,6 +85,9 @@ class GroupFareRequest extends Model
         );
     }
 
+    /**
+     * Agent who submitted the request.
+     */
     public function agent(): BelongsTo
     {
         return $this->belongsTo(
@@ -79,12 +97,23 @@ class GroupFareRequest extends Model
     }
 
     /**
-     * Documents uploaded with this group fare request.
+     * Multiple documents uploaded with this request.
      */
     public function documents(): HasMany
     {
         return $this->hasMany(
             GroupFareRequestDocument::class,
+            'group_fare_request_id'
+        );
+    }
+
+    /**
+     * Multiple passengers included in this request.
+     */
+    public function passengers(): HasMany
+    {
+        return $this->hasMany(
+            GroupFareRequestPassenger::class,
             'group_fare_request_id'
         );
     }
