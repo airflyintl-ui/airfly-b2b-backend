@@ -66,4 +66,4 @@ EXPOSE 10000
 
 # Run remaining migrations and start Laravel server
 # Start Laravel server
-CMD ["sh", "-c", "php artisan migrate:status && exec php -S 0.0.0.0:${PORT:-10000} -t public public/index.php"]php"]
+CMD ["sh", "-c", "php artisan migrate:status && exec php -S 0.0.0.0:${PORT:-10000} -t public public/index.php"]
