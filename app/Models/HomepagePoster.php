@@ -15,6 +15,7 @@ class HomepagePoster extends Model
         'title',
         'subtitle',
         'description',
+        'poster_type',
         'image_url',
         'cloudinary_public_id',
         'is_active',
