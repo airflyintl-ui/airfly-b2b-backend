@@ -472,45 +472,26 @@ class AdminGroupFareController extends Controller
             return;
         }
 
+        // Publishing requires at least one active departure date.
+        // Airline, flight number, fare, flight type, transit, connection,
+        // stops and seat inventory are optional and may remain blank.
         if (!empty($dates)) {
             $activeDates = [];
 
             foreach ($dates as $index => $date) {
-                if (empty($date['is_active'])) {
+                if (array_key_exists('is_active', $date) && !$date['is_active']) {
                     continue;
                 }
 
                 $activeDates[] = $date;
 
-                $requiredFields = [
-                    'departure_date',
-                    'airline_name',
-                    'flight_number',
-                    'fare',
-                    'currency',
-                    'flight_type',
-                    'connection_type',
-                    'total_seats',
-                    'available_seats',
-                ];
-
-                foreach ($requiredFields as $field) {
-                    if (
-                        !array_key_exists($field, $date) ||
-                        $date[$field] === null ||
-                        $date[$field] === ''
-                    ) {
-                        throw ValidationException::withMessages([
-                            "dates.$index.$field" =>
-                                'Please complete this field before publishing.',
-                        ]);
-                    }
-                }
-
-                if ($date['available_seats'] > $date['total_seats']) {
+                if (
+                    empty($date['departure_date']) ||
+                    !strtotime((string) $date['departure_date'])
+                ) {
                     throw ValidationException::withMessages([
-                        "dates.$index.available_seats" =>
-                            'Available seats cannot exceed total seats.',
+                        "dates.$index.departure_date" =>
+                            'A valid departure date is required for each active date.',
                     ]);
                 }
             }
@@ -525,33 +506,11 @@ class AdminGroupFareController extends Controller
             return;
         }
 
-        // Legacy single-fare publishing validation.
-        $requiredFields = [
-            'airline_name',
-            'departure_date',
-            'fare',
-            'currency',
-            'total_seats',
-            'available_seats',
-        ];
-
-        foreach ($requiredFields as $field) {
-            if (
-                !array_key_exists($field, $legacy) ||
-                $legacy[$field] === null ||
-                $legacy[$field] === ''
-            ) {
-                throw ValidationException::withMessages([
-                    $field =>
-                        'Please complete this field before publishing.',
-                ]);
-            }
-        }
-
-        if ($legacy['available_seats'] > $legacy['total_seats']) {
+        // Legacy single-date offers still need a departure date.
+        if (empty($legacy['departure_date'])) {
             throw ValidationException::withMessages([
-                'available_seats' =>
-                    'Available seats cannot exceed total seats.',
+                'departure_date' =>
+                    'A departure date is required before publishing.',
             ]);
         }
     }
@@ -681,11 +640,11 @@ class AdminGroupFareController extends Controller
 
             $data['flight_type'] = $date['flight_type'] ?? null;
 
-            $data['transit_hours'] = $date['transit_hours'] ?? 0;
-            $data['transit_minutes'] = $date['transit_minutes'] ?? 0;
+            $data['transit_hours'] = $date['transit_hours'] ?? null;
+            $data['transit_minutes'] = $date['transit_minutes'] ?? null;
 
             $data['connection_type'] = $date['connection_type'] ?? null;
-            $data['stops'] = $date['stops'] ?? 0;
+            $data['stops'] = $date['stops'] ?? null;
 
             $data['total_seats'] = $date['total_seats'] ?? null;
             $data['available_seats'] = $date['available_seats'] ?? null;
