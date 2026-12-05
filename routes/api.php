@@ -51,10 +51,10 @@ Route::post('/search-flight', [FlightController::class, 'search']);
 // PUBLIC GROUP FARES
 Route::get('/public/group-fares', [AgentGroupFareController::class, 'index']);
 
-// PUBLIC HOMEPAGE POSTERS
-Route::get('/public/homepage-posters', [
+// PUBLIC GROUP OFFER POPUP POSTERS
+Route::get('/public/group-offer-posters', [
     AdminHomepagePosterController::class,
-    'publicIndex'
+    'publicGroupOfferIndex'
 ]);
 
 // PUBLIC CHINA VISA INFORMATION
