@@ -35,7 +35,11 @@ class AdminHomepagePosterController extends Controller
     {
         $config = $this->cloudinaryConfig();
 
-        if (empty($config['cloud_name']) || empty($config['api_key']) || empty($config['api_secret'])) {
+        if (
+            empty($config['cloud_name']) ||
+            empty($config['api_key']) ||
+            empty($config['api_secret'])
+        ) {
             throw new \RuntimeException('Cloudinary configuration is missing.');
         }
 
@@ -93,7 +97,11 @@ class AdminHomepagePosterController extends Controller
 
         $config = $this->cloudinaryConfig();
 
-        if (empty($config['cloud_name']) || empty($config['api_key']) || empty($config['api_secret'])) {
+        if (
+            empty($config['cloud_name']) ||
+            empty($config['api_key']) ||
+            empty($config['api_secret'])
+        ) {
             throw new \RuntimeException('Cloudinary configuration is missing.');
         }
 
@@ -128,21 +136,12 @@ class AdminHomepagePosterController extends Controller
         }
     }
 
+    /**
+     * Admin: List all homepage and group offer posters.
+     */
     public function index()
     {
-        $posters = HomepagePoster::orderBy('sort_order')
-            ->orderBy('id')
-            ->get();
-
-        return response()->json([
-            'success' => true,
-            'posters' => $posters,
-        ]);
-    }
-
-    public function publicIndex()
-    {
-        $posters = HomepagePoster::where('is_active', true)
+        $posters = HomepagePoster::orderBy('poster_type')
             ->orderBy('sort_order')
             ->orderBy('id')
             ->get();
@@ -153,24 +152,65 @@ class AdminHomepagePosterController extends Controller
         ]);
     }
 
+    /**
+     * Public: Active Homepage Slider posters only.
+     */
+    public function publicIndex()
+    {
+        $posters = HomepagePoster::where('poster_type', 'homepage')
+            ->where('is_active', true)
+            ->orderBy('sort_order')
+            ->orderBy('id')
+            ->get();
+
+        return response()->json([
+            'success' => true,
+            'posters' => $posters,
+        ]);
+    }
+
+    /**
+     * Public: Active Group Offer popup posters only.
+     */
+    public function publicGroupOfferIndex()
+    {
+        $posters = HomepagePoster::where('poster_type', 'group_offer')
+            ->where('is_active', true)
+            ->orderBy('sort_order')
+            ->orderBy('id')
+            ->get();
+
+        return response()->json([
+            'success' => true,
+            'posters' => $posters,
+        ]);
+    }
+
+    /**
+     * Admin: Upload a new poster.
+     */
     public function store(Request $request)
     {
         $validated = $request->validate([
             'title' => 'nullable|string|max:255',
             'subtitle' => 'nullable|string|max:255',
             'description' => 'nullable|string|max:2000',
+            'poster_type' => 'nullable|in:homepage,group_offer',
             'image' => 'required|image|mimes:jpg,jpeg,png,webp|max:5120',
             'is_active' => 'nullable|boolean',
             'sort_order' => 'nullable|integer|min:0',
         ]);
 
         try {
-            $uploaded = $this->uploadToCloudinary($request->file('image'));
+            $uploaded = $this->uploadToCloudinary(
+                $request->file('image')
+            );
 
             $poster = HomepagePoster::create([
                 'title' => $validated['title'] ?? null,
                 'subtitle' => $validated['subtitle'] ?? null,
                 'description' => $validated['description'] ?? null,
+                'poster_type' => $validated['poster_type'] ?? 'homepage',
                 'image_url' => $uploaded['image_url'],
                 'cloudinary_public_id' => $uploaded['public_id'],
                 'is_active' => $validated['is_active'] ?? true,
@@ -182,6 +222,7 @@ class AdminHomepagePosterController extends Controller
                 'message' => 'Poster uploaded successfully.',
                 'poster' => $poster,
             ], 201);
+
         } catch (\Throwable $e) {
             report($e);
 
@@ -192,6 +233,9 @@ class AdminHomepagePosterController extends Controller
         }
     }
 
+    /**
+     * Admin: Update an existing poster.
+     */
     public function update(Request $request, $id)
     {
         $poster = HomepagePoster::findOrFail($id);
@@ -200,6 +244,7 @@ class AdminHomepagePosterController extends Controller
             'title' => 'sometimes|nullable|string|max:255',
             'subtitle' => 'sometimes|nullable|string|max:255',
             'description' => 'sometimes|nullable|string|max:2000',
+            'poster_type' => 'sometimes|in:homepage,group_offer',
             'image' => 'sometimes|image|mimes:jpg,jpeg,png,webp|max:5120',
             'is_active' => 'sometimes|boolean',
             'sort_order' => 'sometimes|integer|min:0',
@@ -209,13 +254,24 @@ class AdminHomepagePosterController extends Controller
             $oldPublicId = $poster->cloudinary_public_id;
 
             if ($request->hasFile('image')) {
-                $uploaded = $this->uploadToCloudinary($request->file('image'));
+                $uploaded = $this->uploadToCloudinary(
+                    $request->file('image')
+                );
 
                 $poster->image_url = $uploaded['image_url'];
                 $poster->cloudinary_public_id = $uploaded['public_id'];
             }
 
-            foreach (['title', 'subtitle', 'description', 'is_active', 'sort_order'] as $field) {
+            foreach (
+                [
+                    'title',
+                    'subtitle',
+                    'description',
+                    'poster_type',
+                    'is_active',
+                    'sort_order',
+                ] as $field
+            ) {
                 if (array_key_exists($field, $validated)) {
                     $poster->{$field} = $validated[$field];
                 }
@@ -236,6 +292,7 @@ class AdminHomepagePosterController extends Controller
                 'message' => 'Poster updated successfully.',
                 'poster' => $poster,
             ]);
+
         } catch (\Throwable $e) {
             report($e);
 
@@ -246,12 +303,18 @@ class AdminHomepagePosterController extends Controller
         }
     }
 
+    /**
+     * Admin: Delete a poster.
+     */
     public function destroy($id)
     {
         $poster = HomepagePoster::findOrFail($id);
 
         try {
-            $this->deleteFromCloudinary($poster->cloudinary_public_id);
+            $this->deleteFromCloudinary(
+                $poster->cloudinary_public_id
+            );
+
         } catch (\Throwable $e) {
             report($e);
 
