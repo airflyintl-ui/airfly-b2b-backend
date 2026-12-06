@@ -137,7 +137,7 @@ class AdminHomepagePosterController extends Controller
     }
 
     /**
-     * Admin: List all homepage and group offer posters.
+     * Admin: List all posters.
      */
     public function index()
     {
@@ -153,7 +153,7 @@ class AdminHomepagePosterController extends Controller
     }
 
     /**
-     * Public: Active Homepage Slider posters only.
+     * Public: Active Homepage Slider posters.
      */
     public function publicIndex()
     {
@@ -170,7 +170,7 @@ class AdminHomepagePosterController extends Controller
     }
 
     /**
-     * Public: Active Group Offer popup posters only.
+     * Public: Active Group Offer popup posters.
      */
     public function publicGroupOfferIndex()
     {
@@ -196,6 +196,7 @@ class AdminHomepagePosterController extends Controller
             'subtitle' => 'nullable|string|max:255',
             'description' => 'nullable|string|max:2000',
             'poster_type' => 'nullable|in:homepage,group_offer',
+            'link_url' => 'nullable|string|max:2048',
             'image' => 'required|image|mimes:jpg,jpeg,png,webp|max:5120',
             'is_active' => 'nullable|boolean',
             'sort_order' => 'nullable|integer|min:0',
@@ -211,6 +212,7 @@ class AdminHomepagePosterController extends Controller
                 'subtitle' => $validated['subtitle'] ?? null,
                 'description' => $validated['description'] ?? null,
                 'poster_type' => $validated['poster_type'] ?? 'homepage',
+                'link_url' => $validated['link_url'] ?? null,
                 'image_url' => $uploaded['image_url'],
                 'cloudinary_public_id' => $uploaded['public_id'],
                 'is_active' => $validated['is_active'] ?? true,
@@ -245,6 +247,7 @@ class AdminHomepagePosterController extends Controller
             'subtitle' => 'sometimes|nullable|string|max:255',
             'description' => 'sometimes|nullable|string|max:2000',
             'poster_type' => 'sometimes|in:homepage,group_offer',
+            'link_url' => 'sometimes|nullable|string|max:2048',
             'image' => 'sometimes|image|mimes:jpg,jpeg,png,webp|max:5120',
             'is_active' => 'sometimes|boolean',
             'sort_order' => 'sometimes|integer|min:0',
@@ -268,6 +271,7 @@ class AdminHomepagePosterController extends Controller
                     'subtitle',
                     'description',
                     'poster_type',
+                    'link_url',
                     'is_active',
                     'sort_order',
                 ] as $field
