@@ -21,6 +21,7 @@ class GroupFareOfferDate extends Model
         'fare',
         'currency',
         'flight_type',
+        'meal_info',
         'transit_hours',
         'transit_minutes',
         'connection_type',
