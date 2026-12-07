@@ -66,4 +66,4 @@ EXPOSE 10000
 
 # Run remaining migrations and start Laravel server
 # Start Laravel server
-CMD ["sh", "-c", "php artisan migrate:status && exec php -S 0.0.0.0:${PORT:-10000} -t public public/index.php"]
+CMD ["sh", "-c", "php artisan migrate --path=database/migrations/2026_12_07_000001_update_group_fare_dates_for_drafts.php --force && exec php -S 0.0.0.0:${PORT:-10000} -t public public/index.php"]
