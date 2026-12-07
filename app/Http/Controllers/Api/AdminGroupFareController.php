@@ -57,16 +57,32 @@ class AdminGroupFareController extends Controller
 
             // Date-wise entries.
             'dates' => 'sometimes|required|array|min:1',
+
             'dates.*.departure_date' => 'required_with:dates|date',
+
             'dates.*.airline_name' => 'nullable|string|max:255',
             'dates.*.flight_number' => 'nullable|string|max:50',
+
             'dates.*.fare' => 'nullable|numeric|min:0',
             'dates.*.currency' => 'nullable|string|max:10',
 
+            /*
+             * Existing flight types remain supported.
+             * Morning/Night supports the new M/N format.
+             */
             'dates.*.flight_type' => [
                 'nullable',
-                Rule::in(['Morning', 'Day', 'Evening', 'Night']),
+                Rule::in([
+                    'Morning',
+                    'Day',
+                    'Evening',
+                    'Night',
+                    'Morning/Night',
+                ]),
             ],
+
+            // Meal information, for example FOOD.
+            'dates.*.meal_info' => 'nullable|string|max:50',
 
             'dates.*.transit_hours' => 'nullable|integer|min:0|max:65535',
             'dates.*.transit_minutes' => 'nullable|integer|min:0|max:59',
@@ -77,8 +93,10 @@ class AdminGroupFareController extends Controller
             ],
 
             'dates.*.stops' => 'nullable|integer|min:0|max:255',
+
             'dates.*.total_seats' => 'nullable|integer|min:0',
             'dates.*.available_seats' => 'nullable|integer|min:0',
+
             'dates.*.is_active' => 'sometimes|boolean',
         ]);
 
@@ -200,6 +218,7 @@ class AdminGroupFareController extends Controller
             'notice_text' => 'sometimes|nullable|string',
             'description' => 'sometimes|nullable|string',
             'terms_conditions' => 'sometimes|nullable|string',
+
             'return_date' => 'sometimes|nullable|date',
 
             // Legacy fields.
@@ -217,19 +236,29 @@ class AdminGroupFareController extends Controller
 
             // Date-wise entries.
             'dates' => 'sometimes|required|array|min:1',
+
             'dates.*.id' => 'sometimes|integer',
             'dates.*.departure_date' => 'required_with:dates|date',
 
             'dates.*.airline_name' => 'sometimes|nullable|string|max:255',
             'dates.*.flight_number' => 'sometimes|nullable|string|max:50',
+
             'dates.*.fare' => 'sometimes|nullable|numeric|min:0',
             'dates.*.currency' => 'sometimes|nullable|string|max:10',
 
             'dates.*.flight_type' => [
                 'sometimes',
                 'nullable',
-                Rule::in(['Morning', 'Day', 'Evening', 'Night']),
+                Rule::in([
+                    'Morning',
+                    'Day',
+                    'Evening',
+                    'Night',
+                    'Morning/Night',
+                ]),
             ],
+
+            'dates.*.meal_info' => 'sometimes|nullable|string|max:50',
 
             'dates.*.transit_hours' => 'sometimes|nullable|integer|min:0|max:65535',
             'dates.*.transit_minutes' => 'sometimes|nullable|integer|min:0|max:59',
@@ -241,8 +270,10 @@ class AdminGroupFareController extends Controller
             ],
 
             'dates.*.stops' => 'sometimes|nullable|integer|min:0|max:255',
+
             'dates.*.total_seats' => 'sometimes|nullable|integer|min:0',
             'dates.*.available_seats' => 'sometimes|nullable|integer|min:0',
+
             'dates.*.is_active' => 'sometimes|boolean',
         ]);
 
@@ -418,17 +449,26 @@ class AdminGroupFareController extends Controller
             return [
                 'id' => $date->id,
                 'departure_date' => $date->departure_date?->format('Y-m-d'),
+
                 'airline_name' => $date->airline_name,
                 'flight_number' => $date->flight_number,
+
                 'fare' => $date->fare,
                 'currency' => $date->currency,
+
                 'flight_type' => $date->flight_type,
+                'meal_info' => $date->meal_info,
+
                 'connection_type' => $date->connection_type,
+
                 'transit_hours' => $date->transit_hours,
                 'transit_minutes' => $date->transit_minutes,
+
                 'stops' => $date->stops,
+
                 'total_seats' => $date->total_seats,
                 'available_seats' => $date->available_seats,
+
                 'is_active' => (bool) $date->is_active,
             ];
         })->values()->all();
@@ -473,13 +513,15 @@ class AdminGroupFareController extends Controller
         }
 
         // Publishing requires at least one active departure date.
-        // Airline, flight number, fare, flight type, transit, connection,
-        // stops and seat inventory are optional and may remain blank.
+        // Other details can remain blank.
         if (!empty($dates)) {
             $activeDates = [];
 
             foreach ($dates as $index => $date) {
-                if (array_key_exists('is_active', $date) && !$date['is_active']) {
+                if (
+                    array_key_exists('is_active', $date) &&
+                    !$date['is_active']
+                ) {
                     continue;
                 }
 
@@ -602,6 +644,7 @@ class AdminGroupFareController extends Controller
             'fare',
             'currency',
             'flight_type',
+            'meal_info',
             'transit_hours',
             'transit_minutes',
             'connection_type',
@@ -639,6 +682,7 @@ class AdminGroupFareController extends Controller
             $data['currency'] = strtoupper($date['currency'] ?? 'BDT');
 
             $data['flight_type'] = $date['flight_type'] ?? null;
+            $data['meal_info'] = $date['meal_info'] ?? null;
 
             $data['transit_hours'] = $date['transit_hours'] ?? null;
             $data['transit_minutes'] = $date['transit_minutes'] ?? null;
@@ -668,6 +712,12 @@ class AdminGroupFareController extends Controller
                 $data['currency'] !== null
             ) {
                 $data['currency'] = strtoupper($data['currency']);
+            }
+
+            if (array_key_exists('meal_info', $data)) {
+                $data['meal_info'] = $data['meal_info'] !== null
+                    ? trim($data['meal_info'])
+                    : null;
             }
         }
 
