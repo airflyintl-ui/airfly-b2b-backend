@@ -10,16 +10,17 @@ class AdminSeeder extends Seeder
 {
     public function run(): void
     {
+        $email = config('admin.email');
         $password = config('admin.password');
 
-        if (!$password || strlen($password) < 12) {
+        if (!$email || !$password || strlen($password) < 12) {
             throw new \RuntimeException(
-                'ADMIN_PASSWORD must be set and at least 12 characters long.'
+                'ADMIN_EMAIL and ADMIN_PASSWORD (minimum 12 characters) are required.'
             );
         }
 
-        User::updateOrCreate(
-            ['email' => 'admin@airflyintl.com'],
+        User::firstOrCreate(
+            ['email' => $email],
             [
                 'name' => 'Airfly Administrator',
                 'password' => Hash::make($password),
