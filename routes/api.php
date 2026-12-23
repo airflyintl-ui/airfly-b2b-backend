@@ -1,7 +1,7 @@
 <?php
 
 use Illuminate\Support\Facades\Route;
-
+use Illuminate\Support\Facades\DB;
 use App\Http\Controllers\Api\AdminAuthController;
 use App\Http\Controllers\Api\AuthController;
 use App\Http\Controllers\Api\DashboardController;
@@ -30,7 +30,26 @@ Route::get('/', function () {
         'message' => 'AirFly API Working Successfully',
     ]);
 });
+// TEMPORARY TIDB DATABASE CONNECTION TEST
+Route::get('/db-test', function () {
+    try {
+        DB::connection()->select('SELECT 1');
 
+        return response()->json([
+            'success' => true,
+            'database' => 'Connected',
+            'message' => 'TiDB Database Connection Successful',
+        ]);
+    } catch (\Throwable $e) {
+        \Log::error('TiDB connection test failed: ' . $e->getMessage());
+
+        return response()->json([
+            'success' => false,
+            'database' => 'Not Connected',
+            'message' => 'Database connection failed. Check Render logs.',
+        ], 500);
+    }
+});
 // AUTH
 Route::post('/admin/login', [AdminAuthController::class, 'login']);
 Route::post('/register', [AuthController::class, 'register']);
