@@ -64,6 +64,5 @@ RUN php -d display_errors=1 -r "require 'vendor/autoload.php'; require 'bootstra
 # Render port
 EXPOSE 10000
 
-# Run remaining migrations and start Laravel server
-# Start Laravel server
-CMD ["sh", "-c", "php artisan migrate:status && exec php -S 0.0.0.0:${PORT:-10000} -t public public/index.php"]
+# Start Laravel server without running migration checks
+CMD ["sh", "-c", "exec php -S 0.0.0.0:${PORT:-10000} -t public public/index.php"]
