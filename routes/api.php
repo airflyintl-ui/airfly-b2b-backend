@@ -53,43 +53,7 @@ Route::get('/db-test', function () {
     }
 });
 
-// TEMPORARY ADMIN SETUP
-Route::post('/admin/setup', function (\Illuminate\Http\Request $request) {
 
-    $setupKey = config('admin.setup_key');
-
-    if (!$setupKey || !hash_equals($setupKey, (string) $request->header('X-Admin-Setup-Key'))) {
-        return response()->json([
-            'success' => false,
-            'message' => 'Unauthorized.',
-        ], 403);
-    }
-
-    $email = config('admin.email');
-    $password = config('admin.password');
-
-    if (!$email || !$password || strlen($password) < 12) {
-        return response()->json([
-            'success' => false,
-            'message' => 'Admin environment configuration is invalid.',
-        ], 422);
-    }
-
-    $admin = User::firstOrCreate(
-        ['email' => $email],
-        [
-            'name' => 'Airfly Administrator',
-            'password' => Hash::make($password),
-        ]
-    );
-
-    return response()->json([
-        'success' => true,
-        'message' => $admin->wasRecentlyCreated
-            ? 'Admin account created successfully.'
-            : 'Admin account already exists.',
-    ]);
-})->middleware('throttle:3,1');
 // AUTH
 Route::post('/admin/login', [AdminAuthController::class, 'login']);
 Route::post('/register', [AuthController::class, 'register']);
