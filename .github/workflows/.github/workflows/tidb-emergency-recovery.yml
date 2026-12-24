@@ -1,0 +1,153 @@
+name: Airfly Emergency Database Recovery
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirmation:
+        description: "Type RESTORE to confirm recovery"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  emergency-recovery:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Confirm Emergency Recovery
+        shell: bash
+        run: |
+          if [ "${{ inputs.confirmation }}" != "RESTORE" ]; then
+            echo "Confirmation failed. Type RESTORE exactly."
+            exit 1
+          fi
+
+      - name: Install MySQL and Python Tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mysql-client gzip
+          python -m pip install requests
+
+      - name: Download Latest Google Drive Backup
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+          GOOGLE_DRIVE_FOLDER_ID: ${{ secrets.GOOGLE_DRIVE_FOLDER_ID }}
+        run: |
+          python - <<'PY'
+          import os
+          import re
+          import requests
+          import sys
+
+          token_response = requests.post(
+              "https://oauth2.googleapis.com/token",
+              data={
+                  "client_id": os.environ["GOOGLE_CLIENT_ID"],
+                  "client_secret": os.environ["GOOGLE_CLIENT_SECRET"],
+                  "refresh_token": os.environ["GOOGLE_REFRESH_TOKEN"],
+                  "grant_type": "refresh_token",
+              },
+              timeout=30,
+          )
+          token_response.raise_for_status()
+          access_token = token_response.json()["access_token"]
+
+          headers = {"Authorization": f"Bearer {access_token}"}
+          folder = os.environ["GOOGLE_DRIVE_FOLDER_ID"]
+
+          response = requests.get(
+              "https://www.googleapis.com/drive/v3/files",
+              headers=headers,
+              params={
+                  "q": f"'{folder}' in parents and trashed=false",
+                  "pageSize": 1000,
+                  "orderBy": "name desc",
+                  "fields": "files(id,name,mimeType,size)",
+              },
+              timeout=30,
+          )
+          response.raise_for_status()
+
+          files = response.json().get("files", [])
+          pattern = re.compile(
+              r"^airfly_b2b_\d{4}-\d{2}-\d{2}\.sql\.gz$"
+          )
+          backups = [f for f in files if pattern.match(f["name"])]
+
+          if not backups:
+              sys.exit("No valid Airfly database backup found.")
+
+          backups.sort(key=lambda f: f["name"], reverse=True)
+          backup = backups[0]
+
+          print("Selected backup:", backup["name"])
+
+          download = requests.get(
+              f"https://www.googleapis.com/drive/v3/files/{backup['id']}",
+              headers=headers,
+              params={"alt": "media"},
+              timeout=300,
+              stream=True,
+          )
+          download.raise_for_status()
+
+          with open("airfly-recovery.sql.gz", "wb") as output:
+              for chunk in download.iter_content(chunk_size=1024 * 1024):
+                  if chunk:
+                      output.write(chunk)
+
+          with open(os.environ["GITHUB_ENV"], "a") as env:
+              env.write(f"RECOVERY_BACKUP_FILE=airfly-recovery.sql.gz\n")
+          PY
+
+      - name: Verify Backup Integrity
+        run: |
+          gzip -t "$RECOVERY_BACKUP_FILE"
+          echo "Backup integrity verified."
+
+      - name: Restore to New TiDB Instance
+        env:
+          DB_HOST: ${{ secrets.RECOVERY_DB_HOST }}
+          DB_PORT: ${{ secrets.RECOVERY_DB_PORT }}
+          DB_DATABASE: ${{ secrets.RECOVERY_DB_DATABASE }}
+          DB_USERNAME: ${{ secrets.RECOVERY_DB_USERNAME }}
+          MYSQL_PWD: ${{ secrets.RECOVERY_DB_PASSWORD }}
+        run: |
+          set -e
+
+          test -n "$DB_HOST"
+          test -n "$DB_PORT"
+          test -n "$DB_DATABASE"
+          test -n "$DB_USERNAME"
+          test -n "$MYSQL_PWD"
+
+          gzip -dc "$RECOVERY_BACKUP_FILE" | mysql \
+            --connect-timeout=30 \
+            --ssl-mode=REQUIRED \
+            -h "$DB_HOST" \
+            -P "$DB_PORT" \
+            -u "$DB_USERNAME" \
+            "$DB_DATABASE"
+
+          echo "Emergency database restore completed."
+
+      - name: Verify Restored Database
+        env:
+          DB_HOST: ${{ secrets.RECOVERY_DB_HOST }}
+          DB_PORT: ${{ secrets.RECOVERY_DB_PORT }}
+          DB_DATABASE: ${{ secrets.RECOVERY_DB_DATABASE }}
+          DB_USERNAME: ${{ secrets.RECOVERY_DB_USERNAME }}
+          MYSQL_PWD: ${{ secrets.RECOVERY_DB_PASSWORD }}
+        run: |
+          mysql \
+            --connect-timeout=30 \
+            --ssl-mode=REQUIRED \
+            -h "$DB_HOST" \
+            -P "$DB_PORT" \
+            -u "$DB_USERNAME" \
+            "$DB_DATABASE" \
+            -e "SHOW TABLES;"
