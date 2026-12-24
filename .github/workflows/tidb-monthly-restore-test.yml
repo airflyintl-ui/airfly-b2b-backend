@@ -1,0 +1,147 @@
+name: Airfly Monthly Database Restore Test
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 22 1 * *"
+
+permissions:
+  contents: read
+
+jobs:
+  monthly-restore:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Install MySQL Client
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mysql-client gzip python3-requests
+
+      - name: Download Latest Google Drive Backup
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+          GOOGLE_DRIVE_FOLDER_ID: ${{ secrets.GOOGLE_DRIVE_FOLDER_ID }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import requests
+
+          response = requests.post(
+              "https://oauth2.googleapis.com/token",
+              data={
+                  "client_id": os.environ["GOOGLE_CLIENT_ID"],
+                  "client_secret": os.environ["GOOGLE_CLIENT_SECRET"],
+                  "refresh_token": os.environ["GOOGLE_REFRESH_TOKEN"],
+                  "grant_type": "refresh_token"
+              }
+          )
+          response.raise_for_status()
+          token = response.json()["access_token"]
+
+          headers = {"Authorization": f"Bearer {token}"}
+          folder_id = os.environ["GOOGLE_DRIVE_FOLDER_ID"]
+
+          response = requests.get(
+              "https://www.googleapis.com/drive/v3/files",
+              headers=headers,
+              params={
+                  "q": f"'{folder_id}' in parents and trashed=false",
+                  "fields": "files(id,name)",
+                  "orderBy": "name desc",
+                  "pageSize": 100
+              }
+          )
+          response.raise_for_status()
+
+          backups = [
+              f for f in response.json().get("files", [])
+              if f["name"].startswith("airfly_b2b_")
+              and f["name"].endswith(".sql.gz")
+          ]
+
+          if not backups:
+              raise Exception("No Airfly backup found.")
+
+          backup = backups[0]
+          print("Selected backup:", backup["name"])
+
+          download = requests.get(
+              f"https://www.googleapis.com/drive/v3/files/{backup['id']}",
+              headers=headers,
+              params={"alt": "media"}
+          )
+          download.raise_for_status()
+
+          with open("monthly_backup.sql.gz", "wb") as f:
+              f.write(download.content)
+
+          print("Backup downloaded successfully.")
+          PY
+
+      - name: Verify Backup File
+        run: |
+          set -e
+          test -s monthly_backup.sql.gz
+          gzip -t monthly_backup.sql.gz
+          echo "Backup integrity verified."
+
+      - name: Recreate Isolated Monthly Test Database
+        env:
+          DB_HOST: ${{ secrets.DB_HOST }}
+          DB_PORT: ${{ secrets.DB_PORT }}
+          DB_USERNAME: ${{ secrets.DB_USERNAME }}
+          DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
+        run: |
+          set -e
+          export MYSQL_PWD="$DB_PASSWORD"
+
+          mysql \
+            --host="$DB_HOST" \
+            --port="$DB_PORT" \
+            --user="$DB_USERNAME" \
+            --ssl-mode=REQUIRED \
+            --execute="DROP DATABASE IF EXISTS airfly_monthly_restore_test; CREATE DATABASE airfly_monthly_restore_test;"
+
+          echo "Isolated monthly test database recreated."
+
+      - name: Restore Backup
+        env:
+          DB_HOST: ${{ secrets.DB_HOST }}
+          DB_PORT: ${{ secrets.DB_PORT }}
+          DB_USERNAME: ${{ secrets.DB_USERNAME }}
+          DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
+        run: |
+          set -e
+          export MYSQL_PWD="$DB_PASSWORD"
+
+          gunzip -c monthly_backup.sql.gz | mysql \
+            --host="$DB_HOST" \
+            --port="$DB_PORT" \
+            --user="$DB_USERNAME" \
+            --ssl-mode=REQUIRED \
+            airfly_monthly_restore_test
+
+          echo "Monthly database restore completed."
+
+      - name: Verify Restored Tables
+        env:
+          DB_HOST: ${{ secrets.DB_HOST }}
+          DB_PORT: ${{ secrets.DB_PORT }}
+          DB_USERNAME: ${{ secrets.DB_USERNAME }}
+          DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
+        run: |
+          set -e
+          export MYSQL_PWD="$DB_PASSWORD"
+
+          mysql \
+            --host="$DB_HOST" \
+            --port="$DB_PORT" \
+            --user="$DB_USERNAME" \
+            --ssl-mode=REQUIRED \
+            --database=airfly_monthly_restore_test \
+            --execute="SHOW TABLES;"
+
+          echo "Monthly restore verification completed successfully."
