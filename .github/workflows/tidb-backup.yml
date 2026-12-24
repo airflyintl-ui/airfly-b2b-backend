@@ -13,14 +13,12 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      # STEP 1: Install Required Tools
       - name: Install Required Tools
         run: |
           sudo apt-get update
           sudo apt-get install -y mysql-client gzip
           python -m pip install requests
 
-      # STEP 2: Create TiDB Database Backup
       - name: Create TiDB Database Backup
         env:
           DB_HOST: ${{ secrets.DB_HOST }}
@@ -51,8 +49,7 @@ jobs:
 
           echo "Database backup created successfully."
 
-      # STEP 3: Upload Backup to Google Drive
-      - name: Upload Backup to Google Drive
+      - name: Upload and Cleanup Google Drive Backups
         env:
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
@@ -64,11 +61,16 @@ jobs:
           python - <<'PY'
           import os
           import json
+          import re
           import requests
-          from datetime import datetime
+
+          from datetime import datetime, timedelta
           from zoneinfo import ZoneInfo
 
-          # Get Google Access Token
+          DRIVE_API = "https://www.googleapis.com/drive/v3"
+          UPLOAD_API = "https://www.googleapis.com/upload/drive/v3/files"
+
+          # 1. Get Google Access Token
           token_response = requests.post(
               "https://oauth2.googleapis.com/token",
               data={
@@ -80,42 +82,38 @@ jobs:
               timeout=60
           )
 
-          # Show OAuth error safely (never print secrets)
           if not token_response.ok:
-              try:
-                  error_data = token_response.json()
-              except ValueError:
-                  error_data = {}
-
-              print("Google OAuth Error:", error_data.get("error"))
-              print("Error Details:", error_data.get("error_description"))
+              error = token_response.json()
+              print("Google OAuth Error:", error.get("error"))
+              print("Error Details:", error.get("error_description"))
               raise SystemExit("Google authentication failed.")
 
           access_token = token_response.json()["access_token"]
 
-          # Generate Bangladesh Date
-          date = datetime.now(
-              ZoneInfo("Asia/Dhaka")
-          ).strftime("%Y-%m-%d")
-
-          filename = f"airfly_b2b_{date}.sql.gz"
-
-          # Google Drive Folder
-          metadata = {
-              "name": filename,
-              "parents": [
-                  os.environ["GOOGLE_DRIVE_FOLDER_ID"]
-              ]
+          headers = {
+              "Authorization": f"Bearer {access_token}"
           }
 
-          # Upload Backup
+          # 2. Generate Backup Filename
+          today = datetime.now(
+              ZoneInfo("Asia/Dhaka")
+          ).date()
+
+          filename = f"airfly_b2b_{today}.sql.gz"
+
+          folder_id = os.environ["GOOGLE_DRIVE_FOLDER_ID"]
+
+          metadata = {
+              "name": filename,
+              "parents": [folder_id]
+          }
+
+          # 3. Upload New Backup
           with open("airfly_backup.sql.gz", "rb") as backup:
               response = requests.post(
-                  "https://www.googleapis.com/upload/drive/v3/files",
+                  UPLOAD_API,
                   params={"uploadType": "multipart"},
-                  headers={
-                      "Authorization": f"Bearer {access_token}"
-                  },
+                  headers=headers,
                   files={
                       "metadata": (
                           None,
@@ -138,4 +136,75 @@ jobs:
           print("Google Drive upload successful!")
           print("Backup filename:", result["name"])
           print("Drive file ID:", result["id"])
+
+          # 4. Keep Latest 30 Days of Airfly Backups
+          cutoff_date = today - timedelta(days=30)
+
+          page_token = None
+          deleted_count = 0
+
+          while True:
+              params = {
+                  "q": (
+                      f"'{folder_id}' in parents "
+                      "and trashed = false "
+                      "and name contains 'airfly_b2b_'"
+                  ),
+                  "fields": "nextPageToken,files(id,name)",
+                  "pageSize": 1000
+              }
+
+              if page_token:
+                  params["pageToken"] = page_token
+
+              list_response = requests.get(
+                  f"{DRIVE_API}/files",
+                  headers=headers,
+                  params=params,
+                  timeout=60
+              )
+
+              list_response.raise_for_status()
+
+              data = list_response.json()
+
+              for file in data.get("files", []):
+                  match = re.fullmatch(
+                      r"airfly_b2b_(\d{4}-\d{2}-\d{2})\.sql\.gz",
+                      file["name"]
+                  )
+
+                  if not match:
+                      continue
+
+                  backup_date = datetime.strptime(
+                      match.group(1),
+                      "%Y-%m-%d"
+                  ).date()
+
+                  if backup_date < cutoff_date:
+                      delete_response = requests.delete(
+                          f"{DRIVE_API}/files/{file['id']}",
+                          headers=headers,
+                          timeout=60
+                      )
+
+                      delete_response.raise_for_status()
+
+                      deleted_count += 1
+
+                      print(
+                          "Deleted old backup:",
+                          file["name"]
+                      )
+
+              page_token = data.get("nextPageToken")
+
+              if not page_token:
+                  break
+
+          print("Retention period: 30 days")
+          print("Old backups deleted:", deleted_count)
+          print("Airfly backup and cleanup completed successfully.")
+
           PY
