@@ -1,0 +1,108 @@
+name: Airfly Backup Integrity Verification
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "30 20 * * *"
+
+permissions:
+  contents: read
+
+jobs:
+  verify-backup:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Install Required Tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gzip python3-requests
+
+      - name: Download Latest Backup from Google Drive
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+          GOOGLE_DRIVE_FOLDER_ID: ${{ secrets.GOOGLE_DRIVE_FOLDER_ID }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import requests
+
+          response = requests.post(
+              "https://oauth2.googleapis.com/token",
+              data={
+                  "client_id": os.environ["GOOGLE_CLIENT_ID"],
+                  "client_secret": os.environ["GOOGLE_CLIENT_SECRET"],
+                  "refresh_token": os.environ["GOOGLE_REFRESH_TOKEN"],
+                  "grant_type": "refresh_token"
+              }
+          )
+          response.raise_for_status()
+          access_token = response.json()["access_token"]
+
+          headers = {"Authorization": f"Bearer {access_token}"}
+          folder_id = os.environ["GOOGLE_DRIVE_FOLDER_ID"]
+
+          response = requests.get(
+              "https://www.googleapis.com/drive/v3/files",
+              headers=headers,
+              params={
+                  "q": f"'{folder_id}' in parents and trashed=false",
+                  "fields": "files(id,name)",
+                  "orderBy": "name desc",
+                  "pageSize": 100
+              }
+          )
+          response.raise_for_status()
+
+          backups = [
+              f for f in response.json().get("files", [])
+              if f["name"].startswith("airfly_b2b_")
+              and f["name"].endswith(".sql.gz")
+          ]
+
+          if not backups:
+              raise Exception("No Airfly backup found.")
+
+          backup = backups[0]
+          print("Backup selected:", backup["name"])
+
+          download = requests.get(
+              f"https://www.googleapis.com/drive/v3/files/{backup['id']}",
+              headers=headers,
+              params={"alt": "media"},
+              stream=True
+          )
+          download.raise_for_status()
+
+          with open("airfly_backup_verify.sql.gz", "wb") as f:
+              for chunk in download.iter_content(chunk_size=1024 * 1024):
+                  if chunk:
+                      f.write(chunk)
+
+          print("Backup downloaded successfully.")
+          PY
+
+      - name: Verify GZIP Integrity
+        run: |
+          set -e
+
+          test -s airfly_backup_verify.sql.gz
+
+          gzip -t airfly_backup_verify.sql.gz
+
+          echo "SUCCESS: Backup GZIP integrity verified."
+
+      - name: Verify SQL Backup Content
+        run: |
+          set -e
+
+          gzip -dc airfly_backup_verify.sql.gz | head -c 1000 > backup_header.txt
+
+          if [ ! -s backup_header.txt ]; then
+            echo "ERROR: Backup content is empty."
+            exit 1
+          fi
+
+          echo "SUCCESS: Backup contains readable SQL data."
