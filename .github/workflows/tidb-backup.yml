@@ -13,12 +13,14 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
+      # STEP 1: Install Required Tools
       - name: Install Required Tools
         run: |
           sudo apt-get update
           sudo apt-get install -y mysql-client gzip
           python -m pip install requests
 
+      # STEP 2: Create TiDB Database Backup
       - name: Create TiDB Database Backup
         env:
           DB_HOST: ${{ secrets.DB_HOST }}
@@ -26,7 +28,6 @@ jobs:
           DB_DATABASE: ${{ secrets.DB_DATABASE }}
           DB_USERNAME: ${{ secrets.DB_USERNAME }}
           DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
-
         run: |
           set -e
 
@@ -50,13 +51,13 @@ jobs:
 
           echo "Database backup created successfully."
 
+      # STEP 3: Upload Backup to Google Drive
       - name: Upload Backup to Google Drive
         env:
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
           GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
           GOOGLE_DRIVE_FOLDER_ID: ${{ secrets.GOOGLE_DRIVE_FOLDER_ID }}
-
         run: |
           set -e
 
@@ -79,17 +80,27 @@ jobs:
               timeout=60
           )
 
-          token_response.raise_for_status()
+          # Show OAuth error safely (never print secrets)
+          if not token_response.ok:
+              try:
+                  error_data = token_response.json()
+              except ValueError:
+                  error_data = {}
+
+              print("Google OAuth Error:", error_data.get("error"))
+              print("Error Details:", error_data.get("error_description"))
+              raise SystemExit("Google authentication failed.")
 
           access_token = token_response.json()["access_token"]
 
-          # Backup filename
+          # Generate Bangladesh Date
           date = datetime.now(
               ZoneInfo("Asia/Dhaka")
           ).strftime("%Y-%m-%d")
 
           filename = f"airfly_b2b_{date}.sql.gz"
 
+          # Google Drive Folder
           metadata = {
               "name": filename,
               "parents": [
@@ -97,9 +108,8 @@ jobs:
               ]
           }
 
-          # Upload to Google Drive
+          # Upload Backup
           with open("airfly_backup.sql.gz", "rb") as backup:
-
               response = requests.post(
                   "https://www.googleapis.com/upload/drive/v3/files",
                   params={"uploadType": "multipart"},
