@@ -1,0 +1,103 @@
+name: Airfly TiDB Daily Backup
+
+on:
+  schedule:
+    - cron: "0 20 * * *"
+  workflow_dispatch:
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Install MySQL Client
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mysql-client gzip
+
+      - name: Create TiDB Database Backup
+        env:
+          DB_HOST: ${{ secrets.DB_HOST }}
+          DB_PORT: ${{ secrets.DB_PORT }}
+          DB_DATABASE: ${{ secrets.DB_DATABASE }}
+          DB_USERNAME: ${{ secrets.DB_USERNAME }}
+          DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
+        run: |
+          set -e
+
+          mysqldump \
+            --host="$DB_HOST" \
+            --port="$DB_PORT" \
+            --user="$DB_USERNAME" \
+            --password="$DB_PASSWORD" \
+            --ssl-mode=REQUIRED \
+            --single-transaction \
+            --quick \
+            --skip-lock-tables \
+            --no-tablespaces \
+            "$DB_DATABASE" > airfly_backup.sql
+
+          gzip airfly_backup.sql
+
+          test -s airfly_backup.sql.gz
+
+      - name: Upload Backup to Google Drive
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+          GOOGLE_DRIVE_FOLDER_ID: ${{ secrets.GOOGLE_DRIVE_FOLDER_ID }}
+        run: |
+          python - <<'PY'
+          import os
+          import requests
+          from datetime import datetime
+          from zoneinfo import ZoneInfo
+
+          token_response = requests.post(
+              "https://oauth2.googleapis.com/token",
+              data={
+                  "client_id": os.environ["GOOGLE_CLIENT_ID"],
+                  "client_secret": os.environ["GOOGLE_CLIENT_SECRET"],
+                  "refresh_token": os.environ["GOOGLE_REFRESH_TOKEN"],
+                  "grant_type": "refresh_token"
+              }
+          )
+          token_response.raise_for_status()
+          access_token = token_response.json()["access_token"]
+
+          date = datetime.now(
+              ZoneInfo("Asia/Dhaka")
+          ).strftime("%Y-%m-%d")
+
+          filename = f"airfly_b2b_{date}.sql.gz"
+
+          metadata = {
+              "name": filename,
+              "parents": [os.environ["GOOGLE_DRIVE_FOLDER_ID"]]
+          }
+
+          with open("airfly_backup.sql.gz", "rb") as backup:
+              response = requests.post(
+                  "https://www.googleapis.com/upload/drive/v3/files",
+                  params={"uploadType": "multipart"},
+                  headers={
+                      "Authorization": f"Bearer {access_token}"
+                  },
+                  files={
+                      "metadata": (
+                          None,
+                          __import__("json").dumps(metadata),
+                          "application/json"
+                      ),
+                      "file": (
+                          filename,
+                          backup,
+                          "application/gzip"
+                      )
+                  }
+              )
+
+          response.raise_for_status()
+          print("Backup uploaded successfully:", filename)
+          PY
