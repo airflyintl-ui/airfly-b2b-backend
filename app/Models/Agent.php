@@ -18,10 +18,11 @@ class Agent extends Authenticatable
         'owner_name',
         'email',
         'mobile',
+        'phone',
         'address',
         'trade_license',
 
-        // Civil Aviation License Information
+        // Civil Aviation information
         'civil_aviation_license_no',
         'civil_aviation_agency_name',
         'civil_aviation_email',
@@ -30,13 +31,13 @@ class Agent extends Authenticatable
         'civil_aviation_registry_status',
         'civil_aviation_verified',
         'civil_aviation_verified_at',
-
-        // Admin can enable or disable requirement
         'civil_aviation_required',
 
+        // Account information
         'password',
         'wallet',
         'status',
+        'role',
     ];
 
     protected $hidden = [
