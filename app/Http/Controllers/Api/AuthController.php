@@ -6,145 +6,65 @@ use App\Http\Controllers\Controller;
 use App\Models\Agent;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
-use Illuminate\Support\Facades\Http;
-use Illuminate\Support\Facades\Log;
-use Throwable;
 
 class AuthController extends Controller
 {
     /**
-     * Send a notification email through the existing Brevo configuration.
-     * Email failure must never interrupt registration.
-     */
-    private function sendRegistrationNotification(Agent $agent): void
-    {
-        $apiKey = config('services.brevo.api_key');
-        $endpoint = config('services.brevo.endpoint');
-
-        if (empty($apiKey) || empty($endpoint)) {
-            Log::error('Airfly registration notification skipped: Brevo configuration missing.');
-            return;
-        }
-
-        try {
-            $response = Http::withHeaders([
-                'api-key' => $apiKey,
-                'accept' => 'application/json',
-                'content-type' => 'application/json',
-            ])
-                ->timeout(20)
-                ->post($endpoint, [
-                    'sender' => [
-                        'name' => 'Airfly International',
-                        'email' => 'airflyintl@gmail.com',
-                    ],
-                    'to' => [
-                        [
-                            'email' => 'airflyintl@gmail.com',
-                            'name' => 'Airfly International',
-                        ],
-                    ],
-                    'subject' => 'New Agency Registration - Airfly B2B Portal',
-                    'textContent' =>
-                        "A new agency has registered on the Airfly B2B Portal.\n\n" .
-                        "Agency Name: {$agent->agency_name}\n" .
-                        "Owner Name: {$agent->owner_name}\n" .
-                        "Email: {$agent->email}\n" .
-                        "Phone: {$agent->mobile}\n" .
-                        "Address: {$agent->address}\n" .
-                        "Trade License: {$agent->trade_license}\n" .
-                        "Account Status: {$agent->status}\n" .
-                        "Agent ID: {$agent->id}\n\n" .
-                        "Please review this registration from the Admin Panel.",
-                ]);
-
-            if (!$response->successful()) {
-                Log::error('Airfly registration notification failed.', [
-                    'agent_id' => $agent->id,
-                    'status' => $response->status(),
-                    'response' => $response->json(),
-                ]);
-            }
-        } catch (Throwable $e) {
-            Log::error('Airfly registration notification exception.', [
-                'agent_id' => $agent->id,
-                'error' => $e->getMessage(),
-            ]);
-        }
-    }
-
-    /**
-     * AGENT REGISTRATION
-     * POST /api/register
+     * AGENT REGISTER
      */
     public function register(Request $request)
     {
-        error_log('AIRFLY REGISTER STEP 1: Controller reached');
+        $validated = $request->validate([
+            'agency_name' => 'required|string|max:255',
+            'owner_name' => 'required|string|max:255',
+            'email' => 'required|email|max:255|unique:agents,email',
+            'phone' => 'required|string|max:30',
 
-        try {
-            $validated = $request->validate([
-                'agency_name' => 'required|string|max:255',
-                'owner_name' => 'required|string|max:255',
-                'email' => 'required|email|max:255|unique:agents,email',
-                'phone' => 'required|string|max:30',
-                'address' => 'required|string',
-                'trade_license' => 'required|string|max:255|unique:agents,trade_license',
-                'password' => 'required|string|min:6|confirmed',
-            ]);
+            // Civil Aviation License
+            'civil_aviation_license_no' => 'required|string|max:100',
 
-            error_log('AIRFLY REGISTER STEP 2: Validation passed');
-            error_log('AIRFLY REGISTER STEP 3: Creating agent');
+            'password' => 'required|string|min:6|confirmed',
+        ]);
 
-            $agent = Agent::create([
-                'agency_name' => $validated['agency_name'],
-                'owner_name' => $validated['owner_name'],
-                'email' => $validated['email'],
-                'mobile' => $validated['phone'],
-                'address' => $validated['address'],
-                'trade_license' => $validated['trade_license'],
-                'password' => Hash::make($validated['password']),
-                'wallet' => 0.00,
-                'status' => 'pending',
-            ]);
+        $agent = Agent::create([
+            'agency_name' => $validated['agency_name'],
+            'owner_name' => $validated['owner_name'],
+            'email' => $validated['email'],
 
-            error_log('AIRFLY REGISTER STEP 4: Agent created successfully');
+            // Agent model uses mobile field
+            'mobile' => $validated['phone'],
 
-            // Notify admin only after successful agent creation.
-            $this->sendRegistrationNotification($agent);
+            // Civil Aviation information
+            'civil_aviation_license_no' =>
+                trim($validated['civil_aviation_license_no']),
 
-            return response()->json([
-                'success' => true,
-                'message' => 'Agency Registration Submitted Successfully. Please wait for admin approval.',
-                'agent' => $agent,
-            ], 201);
+            'civil_aviation_agency_name' =>
+                $validated['agency_name'],
 
-        } catch (\Illuminate\Validation\ValidationException $e) {
-            error_log('AIRFLY REGISTER VALIDATION FAILED: ' . json_encode($e->errors()));
-            throw $e;
+            'civil_aviation_verified' => false,
+            'civil_aviation_verified_at' => null,
+            'civil_aviation_required' => true,
 
-        } catch (Throwable $e) {
-            error_log('AIRFLY REGISTER FAILED: ' . get_class($e));
-            error_log('AIRFLY REGISTER ERROR: ' . $e->getMessage());
-            error_log('AIRFLY REGISTER FILE: ' . $e->getFile());
-            error_log('AIRFLY REGISTER LINE: ' . $e->getLine());
+            'password' => Hash::make($validated['password']),
+            'wallet' => 0,
+            'status' => 'active',
+        ]);
 
-            Log::error('AIRFLY AGENT REGISTRATION FAILED', [
-                'exception' => get_class($e),
-                'message' => $e->getMessage(),
-                'file' => $e->getFile(),
-                'line' => $e->getLine(),
-            ]);
+        $token = $agent
+            ->createToken('agent-token')
+            ->plainTextToken;
 
-            return response()->json([
-                'success' => false,
-                'message' => 'Registration failed due to a server error. Please contact support.',
-            ], 500);
-        }
+        return response()->json([
+            'success' => true,
+            'message' => 'Agency Registered Successfully. Civil Aviation License Verification Pending.',
+            'token' => $token,
+            'agent' => $agent,
+        ], 201);
     }
+
 
     /**
      * AGENT LOGIN
-     * POST /api/login
      */
     public function login(Request $request)
     {
@@ -155,47 +75,52 @@ class AuthController extends Controller
 
         $agent = Agent::where('email', $request->email)->first();
 
-        if (!$agent || !Hash::check($request->password, $agent->password)) {
+        if (
+            !$agent ||
+            !Hash::check($request->password, $agent->password)
+        ) {
             return response()->json([
                 'success' => false,
-                'message' => 'Invalid email or password.',
+                'message' => 'Invalid email or password',
             ], 401);
         }
 
-        if ($agent->status !== 'approved') {
+        if ($agent->status !== 'active') {
             return response()->json([
                 'success' => false,
-                'message' => 'Your agency account is pending admin approval.',
+                'message' => 'Your agency account is not active.',
             ], 403);
         }
 
         $agent->tokens()->delete();
 
-        $token = $agent->createToken('agent-token')->plainTextToken;
+        $token = $agent
+            ->createToken('agent-token')
+            ->plainTextToken;
 
         return response()->json([
             'success' => true,
-            'message' => 'Login Successful.',
+            'message' => 'Login Successful',
             'token' => $token,
             'agent' => $agent,
         ]);
     }
 
+
     /**
-     * AGENT LOGOUT
-     * POST /api/logout
+     * LOGOUT
      */
     public function logout(Request $request)
     {
-        $token = $request->user()->currentAccessToken();
+        $agent = $request->user();
 
-        if ($token) {
-            $token->delete();
+        if ($agent) {
+            $agent->tokens()->delete();
         }
 
         return response()->json([
             'success' => true,
-            'message' => 'Logout Successful.',
+            'message' => 'Logout Successful',
         ]);
     }
 }
