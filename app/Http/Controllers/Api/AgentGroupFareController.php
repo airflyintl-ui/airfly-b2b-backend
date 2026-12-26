@@ -10,11 +10,153 @@ use App\Models\GroupFareRequestDocument;
 use App\Models\GroupFareRequestPassenger;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\ValidationException;
+use Throwable;
 
 class AgentGroupFareController extends Controller
 {
+    /**
+     * Send Group Fare Request notification through Brevo.
+     * Notification errors must not affect the saved request.
+     */
+    private function sendGroupFareNotification(
+        GroupFareRequest $groupFareRequest
+    ): void {
+        $apiKey = config('services.brevo.api_key');
+        $endpoint = config('services.brevo.endpoint');
+
+        if (empty($apiKey) || empty($endpoint)) {
+            Log::error('Airfly Group Fare notification skipped: Brevo configuration missing.', [
+                'request_id' => $groupFareRequest->id,
+            ]);
+            return;
+        }
+
+        try {
+            $agent = $groupFareRequest->agent
+                ?? null;
+
+            $offer = $groupFareRequest->offer;
+            $offerDate = $groupFareRequest->offerDate;
+
+            $passengerNames = $groupFareRequest->passengers
+                ->pluck('passenger_name')
+                ->values()
+                ->all();
+
+            $passengerList = !empty($passengerNames)
+                ? implode("\n", $passengerNames)
+                : 'Not available';
+
+            $departureDate = $groupFareRequest->departure_date_snapshot
+                ? $groupFareRequest->departure_date_snapshot
+                : 'Not available';
+
+            $airline = $groupFareRequest->airline_name_snapshot
+                ?: ($offer->airline_name ?? 'Not available');
+
+            $flightNumber = $groupFareRequest->flight_number_snapshot
+                ?: 'Not available';
+
+            $fare = $groupFareRequest->fare_snapshot
+                ?? 'Not available';
+
+            $currency = $groupFareRequest->currency_snapshot
+                ?: 'Not available';
+
+            $agencyName = $agent->agency_name
+                ?? 'Not available';
+
+            $ownerName = $agent->owner_name
+                ?? 'Not available';
+
+            $agencyEmail = $agent->email
+                ?? 'Not available';
+
+            $agencyPhone = $agent->mobile
+                ?? 'Not available';
+
+            $contactEmail = $groupFareRequest->contact_email
+                ?: 'Not provided';
+
+            $offerId = $offer->id
+                ?? $groupFareRequest->group_fare_offer_id;
+
+            $dateId = $offerDate->id
+                ?? $groupFareRequest->group_fare_offer_date_id
+                ?? 'Legacy offer';
+
+            $textContent =
+                "A new Group Fare Request has been submitted on the Airfly B2B Portal.\n\n" .
+
+                "REQUEST DETAILS\n" .
+                "Request ID: {$groupFareRequest->id}\n" .
+                "Offer ID: {$offerId}\n" .
+                "Offer Date ID: {$dateId}\n" .
+                "Status: {$groupFareRequest->status}\n\n" .
+
+                "AGENCY DETAILS\n" .
+                "Agency Name: {$agencyName}\n" .
+                "Owner Name: {$ownerName}\n" .
+                "Agency Email: {$agencyEmail}\n" .
+                "Agency Phone: {$agencyPhone}\n\n" .
+
+                "FLIGHT DETAILS\n" .
+                "Airline: {$airline}\n" .
+                "Flight Number: {$flightNumber}\n" .
+                "Departure Date: {$departureDate}\n" .
+                "Fare: {$fare} {$currency}\n\n" .
+
+                "PASSENGER DETAILS\n" .
+                "Passenger Count: {$groupFareRequest->passenger_count}\n" .
+                "Passenger Names:\n{$passengerList}\n\n" .
+
+                "CONTACT DETAILS\n" .
+                "Contact Person: {$groupFareRequest->contact_person}\n" .
+                "Contact Number: {$groupFareRequest->contact_number}\n" .
+                "Contact Email: {$contactEmail}\n\n" .
+
+                "Please review this request from the Airfly Admin Panel.";
+
+            $response = Http::withHeaders([
+                'api-key' => $apiKey,
+                'accept' => 'application/json',
+                'content-type' => 'application/json',
+            ])
+                ->timeout(20)
+                ->post($endpoint, [
+                    'sender' => [
+                        'name' => 'Airfly International',
+                        'email' => 'airflyintl@gmail.com',
+                    ],
+                    'to' => [
+                        [
+                            'email' => 'airflyintl@gmail.com',
+                            'name' => 'Airfly International',
+                        ],
+                    ],
+                    'subject' => 'New Group Fare Request - Airfly B2B Portal',
+                    'textContent' => $textContent,
+                ]);
+
+            if (!$response->successful()) {
+                Log::error('Airfly Group Fare notification failed.', [
+                    'request_id' => $groupFareRequest->id,
+                    'status' => $response->status(),
+                    'response' => $response->json(),
+                ]);
+            }
+        } catch (Throwable $e) {
+            Log::error('Airfly Group Fare notification exception.', [
+                'request_id' => $groupFareRequest->id,
+                'error' => $e->getMessage(),
+            ]);
+        }
+    }
+
     /**
      * Hide inventory information from agent responses.
      */
@@ -122,11 +264,9 @@ class AgentGroupFareController extends Controller
             'contact_email' =>
                 'nullable|email|max:255',
 
-            // Legacy single-document support.
             'document' =>
                 'nullable|file|mimes:pdf,jpg,jpeg,png|max:5120',
 
-            // Multiple-document support.
             'documents' =>
                 'nullable|array|max:10',
 
@@ -134,7 +274,6 @@ class AgentGroupFareController extends Controller
                 'required|file|mimes:pdf,jpg,jpeg,png|max:5120',
         ]);
 
-        // Passenger count must match the submitted passenger names.
         if (
             count($validated['passenger_names']) !==
             (int) $validated['passenger_count']
@@ -145,7 +284,6 @@ class AgentGroupFareController extends Controller
             ]);
         }
 
-        // Count legacy and multiple documents together.
         $legacyDocumentCount = $request->hasFile('document') ? 1 : 0;
 
         $multipleDocuments = $request->file('documents', []) ?? [];
@@ -164,7 +302,6 @@ class AgentGroupFareController extends Controller
         $uploadedDocuments = [];
 
         try {
-            // Preserve legacy single-document support.
             if ($request->hasFile('document')) {
                 $file = $request->file('document');
 
@@ -174,7 +311,6 @@ class AgentGroupFareController extends Controller
 
                 $uploadedPaths[] = $documentPath;
 
-                // Also save the legacy file in the new documents table.
                 $uploadedDocuments[] = [
                     'document_path' => $documentPath,
                     'original_name' => $file->getClientOriginalName(),
@@ -184,7 +320,6 @@ class AgentGroupFareController extends Controller
                 ];
             }
 
-            // Store all multiple documents.
             foreach ($multipleDocuments as $file) {
                 $path = $file->store(
                     'group-fare-documents'
@@ -255,7 +390,6 @@ class AgentGroupFareController extends Controller
                         ]);
                     }
                 } else {
-                    // Backward compatibility for legacy single-date offers.
                     if (!empty($validated['group_fare_offer_date_id'])) {
                         throw ValidationException::withMessages([
                             'group_fare_offer_date_id' =>
@@ -275,7 +409,6 @@ class AgentGroupFareController extends Controller
                     }
                 }
 
-                // Preserve request-time flight and fare information.
                 $departureDate = $date
                     ? $date->departure_date
                     : $offer->departure_date;
@@ -359,7 +492,6 @@ class AgentGroupFareController extends Controller
 
                 $groupFareRequest->save();
 
-                // Save every passenger name.
                 foreach ($validated['passenger_names'] as $passengerName) {
                     GroupFareRequestPassenger::create([
                         'group_fare_request_id' =>
@@ -370,7 +502,6 @@ class AgentGroupFareController extends Controller
                     ]);
                 }
 
-                // Save all document records.
                 foreach ($uploadedDocuments as $document) {
                     GroupFareRequestDocument::create(array_merge(
                         $document,
@@ -383,8 +514,7 @@ class AgentGroupFareController extends Controller
 
                 return $groupFareRequest;
             });
-        } catch (\Throwable $exception) {
-            // Remove uploaded files if the database operation fails.
+        } catch (Throwable $exception) {
             if (!empty($uploadedPaths)) {
                 Storage::delete($uploadedPaths);
             }
@@ -392,12 +522,17 @@ class AgentGroupFareController extends Controller
             throw $exception;
         }
 
+        // Load all required details after the database transaction commits.
         $groupFareRequest->load([
             'offer',
             'offerDate',
             'passengers',
             'documents',
+            'agent',
         ]);
+
+        // Send admin notification after successful database save.
+        $this->sendGroupFareNotification($groupFareRequest);
 
         $this->hideRequestInventoryFields($groupFareRequest);
 
