@@ -58,6 +58,8 @@ Route::get('/db-test', function () {
 Route::post('/admin/login', [AdminAuthController::class, 'login']);
 Route::post('/register', [AuthController::class, 'register']);
 Route::post('/login', [AuthController::class, 'login']);
+// PUBLIC SYSTEM SETTINGS
+Route::get('/public/settings', [AdminSettingsController::class, 'publicSettings']);
 // PUBLIC CONTACT FORM
 Route::post('/contact', [ContactController::class, 'send'])
     ->middleware('throttle:5,1');
