@@ -10,7 +10,7 @@ use Illuminate\Support\Facades\Hash;
 class AgentController extends Controller
 {
     /**
-     * GET /api/agents
+     * GET /api/admin/agents
      * Get all agents
      */
     public function index()
@@ -46,7 +46,7 @@ class AgentController extends Controller
 
     /**
      * PUT /api/agents/{id}
-     * Update agent and approval status
+     * Update agent details and approval status
      */
     public function update(Request $request, $id)
     {
@@ -66,7 +66,7 @@ class AgentController extends Controller
             'phone' => 'sometimes|required|string|max:30',
             'address' => 'sometimes|required|string',
             'trade_license' => 'sometimes|required|string|max:255|unique:agents,trade_license,' . $agent->id,
-            'status' => 'sometimes|required|in:pending,approved,rejected',
+            'status' => 'sometimes|required|in:pending,approved,rejected,active,inactive',
         ]);
 
         if (isset($validated['phone'])) {
@@ -86,8 +86,73 @@ class AgentController extends Controller
     }
 
     /**
+     * PATCH /api/admin/agents/{id}/status
+     * Activate or deactivate agent
+     */
+    public function updateStatus(Request $request, $id)
+    {
+        $agent = Agent::find($id);
+
+        if (!$agent) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Agent not found.',
+            ], 404);
+        }
+
+        $validated = $request->validate([
+            'status' => 'required|in:active,inactive',
+        ]);
+
+        $agent->status = $validated['status'];
+        $agent->save();
+        $agent->refresh();
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Agent status updated successfully.',
+            'agent' => $agent,
+        ]);
+    }
+
+    /**
+     * DELETE /api/admin/agents/{id}
+     * Delete only agents without linked financial or booking records
+     */
+    public function destroy($id)
+    {
+        $agent = Agent::find($id);
+
+        if (!$agent) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Agent not found.',
+            ], 404);
+        }
+
+        $hasBookings = $agent->bookings()->exists();
+        $hasRecharges = $agent->recharges()->exists();
+        $hasWalletTransactions = $agent->walletTransactions()->exists();
+
+        if ($hasBookings || $hasRecharges || $hasWalletTransactions) {
+            return response()->json([
+                'success' => false,
+                'message' => 'This agent cannot be deleted because booking, recharge, or wallet transaction records exist. Please deactivate the agent instead.',
+            ], 422);
+        }
+
+        $agent->tokens()->delete();
+        $agent->delete();
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Agent deleted successfully.',
+        ]);
+    }
+
+    /**
      * POST /api/agents/{id}/reset-password
-     * Reset agent password by admin
+     * Reset agent password
      */
     public function resetPassword(Request $request, $id)
     {
@@ -107,7 +172,6 @@ class AgentController extends Controller
         $agent->password = Hash::make($validated['password']);
         $agent->save();
 
-        // Revoke existing agent login tokens
         $agent->tokens()->delete();
 
         return response()->json([
