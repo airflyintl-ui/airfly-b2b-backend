@@ -157,14 +157,14 @@ class AuthController extends Controller
             ], 401);
         }
 
-        if ($agent->status !== 'approved') {
-            return response()->json([
-                'success' => false,
-                'message' => $agent->status === 'rejected'
-                    ? 'Your agency registration has been rejected. Please contact admin.'
-                    : 'Your agency registration is pending admin approval.',
-            ], 403);
-        }
+       if (!in_array($agent->status, ['approved', 'active'], true)) {
+    return response()->json([
+        'success' => false,
+        'message' => $agent->status === 'rejected'
+            ? 'Your agency registration has been rejected. Please contact admin.'
+            : 'Your agency registration is pending admin approval.',
+    ], 403);
+}
 
         $agent->tokens()->delete();
 
