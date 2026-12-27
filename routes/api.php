@@ -282,6 +282,10 @@ Route::middleware(['auth:admin', 'admin.only'])->group(function () {
     Route::get('/agents', [AgentController::class, 'index']);
     Route::get('/agents/{id}', [AgentController::class, 'show']);
     Route::put('/agents/{id}', [AgentController::class, 'update']);
+    // ADMIN AGENT MANAGEMENT
+    Route::get('/admin/agents', [AgentController::class, 'index']);
+    Route::patch('/admin/agents/{id}/status', [AgentController::class, 'updateStatus']);
+    Route::delete('/admin/agents/{id}', [AgentController::class, 'destroy']);
 
     // AGENT PASSWORD RESET
     Route::post('/agents/{id}/reset-password', [AgentController::class, 'resetPassword']);
